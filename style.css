@@ -11,12 +11,11 @@ body.st-ctoc-replace-right #right-nav-panel {
     pointer-events: none !important;
 }
 
-/* 顶栏入口按钮：对齐酒馆其他 .drawer-icon 的外框尺寸与垂直居中，并平衡 fa-list-ol 的字形视觉大小 */
+/* 顶栏入口按钮：沿用酒馆原生流式对齐并匹配相邻 .drawer-icon 尺寸，微缩 fa-list-ol 使其与名片/笑脸视觉等高居中 */
 #st-chapter-toc-drawer .st-ctoc-toggle {
     display: flex;
     align-items: center;
     justify-content: center;
-    height: 100%;
 }
 
 #st-chapter-toc-icon {
@@ -30,7 +29,7 @@ body.st-ctoc-replace-right #right-nav-panel {
 
 #st-chapter-toc-icon::before {
     display: inline-block;
-    transform: scale(0.74);
+    transform: scale(0.86);
     transform-origin: center;
     line-height: 1;
 }
@@ -440,23 +439,32 @@ body.st-ctoc-replace-right #right-nav-panel {
     height: 22px;
 }
 
-/* 跳转后的临时高亮脉冲 */
+/* 跳转遮罩层：使用当前正文背景色做轻柔淡入淡出，避免直接修改 #chat opacity 引起 backdrop-filter 闪跳 */
+#st-chapter-toc-veil {
+    position: fixed;
+    display: none;
+    pointer-events: none;
+    opacity: 0;
+    z-index: 3001;
+    background-color: var(--SmartThemeChatTintColor, var(--SmartThemeBlurTintColor, rgb(23, 23, 23)));
+}
+
+/* 跳转后的轻量柔和提示：无生硬描边，随主题背景与强调色自适应淡入淡出 */
 @keyframes st-ctoc-flash-pulse {
     0% {
-        box-shadow: inset 0 0 0 2px var(--SmartThemeQuoteColor, rgb(225, 138, 36));
-        outline: 2px solid var(--SmartThemeQuoteColor, rgb(225, 138, 36));
-        outline-offset: -2px;
-        background-color: rgba(225, 138, 36, 0.16);
+        background-color: rgba(128, 128, 128, 0);
+    }
+    22% {
+        background-color: rgba(128, 128, 128, 0.08);
+        background-color: color-mix(in srgb, var(--SmartThemeQuoteColor, var(--SmartThemeBodyColor, rgb(128, 128, 128))) 10%, transparent);
     }
     100% {
-        box-shadow: inset 0 0 0 0 transparent;
-        outline: 2px solid transparent;
-        outline-offset: -2px;
+        background-color: rgba(128, 128, 128, 0);
     }
 }
 
 .mes.st-ctoc-flash {
-    animation: st-ctoc-flash-pulse 1.2s ease-out 1;
+    animation: st-ctoc-flash-pulse 1.15s ease-out 1;
 }
 
 /* 移动端/窄屏适配：对齐 SillyTavern mobile-styles.css */

@@ -5,6 +5,7 @@
     const DRAWER_ID = 'st-chapter-toc-drawer';
     const ICON_ID = 'st-chapter-toc-icon';
     const PANEL_ID = 'st-chapter-toc-panel';
+    const VEIL_ID = 'st-chapter-toc-veil';
     const STYLE_ID = 'st-chapter-toc-style';
     const CLEANUP_KEY = '__stChapterTocCleanup';
     const VALID_MODES = ['left', 'right', 'float'];
@@ -46,7 +47,7 @@
     let chatScrollEl = null;
     let searchQuery = '';
     let jumpSeq = 0;
-    let savedChatStyles = null;
+    let savedScrollBehavior = null;
     let lastStats = { total: 0, chapters: 0, shown: 0 };
     let boundEvents = [];
     let domListeners = [];
@@ -56,6 +57,7 @@
     let drawerEl = null;
     let iconEl = null;
     let panelEl = null;
+    let veilEl = null;
     let listEl = null;
     let searchInputEl = null;
     let userFilterBtn = null;
@@ -155,6 +157,15 @@
             if (rect && rect.width > 0 && rect.height > 0) {
                 iconEl.style.width = `${Math.round(rect.width * 10) / 10}px`;
                 iconEl.style.height = `${Math.round(rect.height * 10) / 10}px`;
+                // 按相邻图标的实际垂直中心对齐，规避主题 padding / line-height 带来的微偏
+                iconEl.style.transform = '';
+                const myRect = iconEl.getBoundingClientRect?.();
+                if (myRect && myRect.height > 0) {
+                    const dy = (rect.top + rect.height / 2) - (myRect.top + myRect.height / 2);
+                    if (Math.abs(dy) >= 0.5 && Math.abs(dy) <= 16) {
+                        iconEl.style.transform = `translateY(${Math.round(dy * 2) / 2}px)`;
+                    }
+                }
             }
         } catch (_) {
             // 忽略样式探测异常，保持 CSS 默认值
@@ -1102,13 +1113,62 @@
         return new Promise((resolve) => setTimeout(resolve, ms));
     }
 
-    function restoreChatStylesNow() {
-        if (!savedChatStyles) return;
-        const { el, opacity, transition, scrollBehavior } = savedChatStyles;
-        el.style.opacity = opacity;
-        el.style.transition = transition;
-        el.style.scrollBehavior = scrollBehavior;
-        savedChatStyles = null;
+    function restoreScrollBehaviorNow() {
+        if (!savedScrollBehavior) return;
+        savedScrollBehavior.el.style.scrollBehavior = savedScrollBehavior.value;
+        savedScrollBehavior = null;
+    }
+
+    function probeChatSurfaceColor(chatEl) {
+        if (typeof hostWin.getComputedStyle !== 'function') return '';
+        const candidates = [chatEl, hostDoc.getElementById('sheld'), hostDoc.body].filter(Boolean);
+        for (const el of candidates) {
+            try {
+                const bg = hostWin.getComputedStyle(el)?.backgroundColor;
+                if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') {
+                    return bg;
+                }
+            } catch (_) {
+                // 忽略单节点读取失败
+            }
+        }
+        return '';
+    }
+
+    function ensureJumpVeil(chatEl) {
+        if (!veilEl) {
+            veilEl = hostDoc.getElementById(VEIL_ID);
+        }
+        if (!veilEl) {
+            veilEl = hostDoc.createElement('div');
+            veilEl.id = VEIL_ID;
+            veilEl.setAttribute('aria-hidden', 'true');
+            hostDoc.body.appendChild(veilEl);
+        }
+        const rect = chatEl.getBoundingClientRect();
+        veilEl.style.left = `${Math.round(rect.left)}px`;
+        veilEl.style.top = `${Math.round(rect.top)}px`;
+        veilEl.style.width = `${Math.round(rect.width)}px`;
+        veilEl.style.height = `${Math.round(rect.height)}px`;
+
+        const surfaceBg = probeChatSurfaceColor(chatEl);
+        if (surfaceBg) {
+            veilEl.style.backgroundColor = surfaceBg;
+        } else {
+            veilEl.style.backgroundColor = '';
+        }
+        return veilEl;
+    }
+
+    async function hideJumpVeil(mySeq) {
+        if (!veilEl || mySeq !== jumpSeq) return;
+        veilEl.style.transition = 'opacity 260ms ease-out';
+        veilEl.style.opacity = '0';
+        await waitMs(270);
+        if (!disposed && mySeq === jumpSeq && veilEl) {
+            veilEl.style.display = 'none';
+            veilEl.style.transition = '';
+        }
     }
 
     async function loadFloorIntoDOM(mesid) {
@@ -1159,69 +1219,61 @@
         }
 
         const mySeq = ++jumpSeq;
-        if (!savedChatStyles || savedChatStyles.el !== chatEl) {
-            restoreChatStylesNow();
-            savedChatStyles = {
-                el: chatEl,
-                opacity: chatEl.style.opacity,
-                transition: chatEl.style.transition,
-                scrollBehavior: chatEl.style.scrollBehavior,
-            };
-        }
+        const veil = ensureJumpVeil(chatEl);
 
-        // 1. 快速淡出
-        chatEl.style.transition = 'opacity 70ms ease-out';
-        chatEl.style.opacity = '0.08';
-        await waitMs(75);
+        // 1. 使用与当前正文背景同色的轻柔遮罩淡入（避免改写 #chat opacity 触发 backdrop-filter 闪跳）
+        veil.style.transition = '';
+        veil.style.opacity = '0';
+        veil.style.display = 'block';
+        void veil.offsetWidth;
+        veil.style.transition = 'opacity 110ms ease-out';
+        veil.style.opacity = '0.62';
+        await waitMs(115);
         if (disposed || mySeq !== jumpSeq) return;
 
-        // 2. 如目标楼层尚未渲染，在淡出状态下直接静默加载（避免闪跳）
+        // 2. 如目标楼层尚未渲染，在柔和遮罩期间静默加载
         const target = await loadFloorIntoDOM(mesid);
         if (disposed || mySeq !== jumpSeq) return;
 
         if (!target) {
-            chatEl.style.transition = 'opacity 140ms ease-in';
-            chatEl.style.opacity = savedChatStyles?.opacity || '';
-            await waitMs(150);
-            if (mySeq === jumpSeq) restoreChatStylesNow();
-            notifyInfo(`未能定位到第 #${mesid} 楼，可能尚未渲染或索引无效`);
+            await hideJumpVeil(mySeq);
+            if (!disposed && mySeq === jumpSeq) {
+                notifyInfo(`未能定位到第 #${mesid} 楼，可能尚未渲染或索引无效`);
+            }
             return;
         }
 
         const style = hostWin.getComputedStyle?.(target);
         if (style && style.display === 'none') {
-            chatEl.style.transition = 'opacity 140ms ease-in';
-            chatEl.style.opacity = savedChatStyles?.opacity || '';
-            await waitMs(150);
-            if (mySeq === jumpSeq) restoreChatStylesNow();
-            notifyInfo(`第 #${mesid} 楼当前被隐藏，无法滚动定位`);
+            await hideJumpVeil(mySeq);
+            if (!disposed && mySeq === jumpSeq) {
+                notifyInfo(`第 #${mesid} 楼当前被隐藏，无法滚动定位`);
+            }
             return;
         }
 
         // 3. 绕过 smooth 滚动，瞬时定位到目标楼层
+        if (!savedScrollBehavior || savedScrollBehavior.el !== chatEl) {
+            restoreScrollBehaviorNow();
+            savedScrollBehavior = { el: chatEl, value: chatEl.style.scrollBehavior };
+        }
         chatEl.style.scrollBehavior = 'auto';
         const elRect = target.getBoundingClientRect();
         const chatRect = chatEl.getBoundingClientRect();
         const scrollTop = Math.max(0, elRect.top - chatRect.top + chatEl.scrollTop - 10);
         chatEl.scrollTop = scrollTop;
-        chatEl.style.scrollBehavior = savedChatStyles?.scrollBehavior || '';
+        restoreScrollBehaviorNow();
 
         activeMesId = mesid;
         updateActiveHighlight();
 
-        // 4. 淡入并触发轻量脉冲高亮
-        chatEl.style.transition = 'opacity 160ms ease-out';
-        chatEl.style.opacity = savedChatStyles?.opacity || '1';
-
+        // 4. 柔和淡出遮罩，并对目标楼层施加极淡的背景提示
         target.classList.remove('st-ctoc-flash');
         void target.offsetWidth;
         target.classList.add('st-ctoc-flash');
-        setTimeout(() => target.classList.remove('st-ctoc-flash'), 1300);
+        setTimeout(() => target.classList.remove('st-ctoc-flash'), 1250);
 
-        await waitMs(170);
-        if (!disposed && mySeq === jumpSeq) {
-            restoreChatStylesNow();
-        }
+        await hideJumpVeil(mySeq);
     }
 
     // ─── 酒馆事件绑定与生命周期 ──────────────────────────────────────────────
@@ -1266,7 +1318,7 @@
         clearTimeout(resizeSaveTimer);
         clearTimeout(mountRetryTimer);
         detachChatScrollListener();
-        restoreChatStylesNow();
+        restoreScrollBehaviorNow();
 
         if (mountObserver) {
             mountObserver.disconnect();
@@ -1302,6 +1354,8 @@
         hostDoc.body?.classList.remove('st-ctoc-replace-left', 'st-ctoc-replace-right');
         drawerEl?.remove();
         panelEl?.remove();
+        veilEl?.remove();
+        veilEl = null;
 
         if (isEmbeddedIframe) {
             hostDoc.getElementById(STYLE_ID)?.remove();
