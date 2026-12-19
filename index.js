@@ -8,8 +8,10 @@
     const STYLE_ID = 'st-chapter-toc-style';
     const CLEANUP_KEY = '__stChapterTocCleanup';
     const VALID_MODES = ['left', 'right', 'float'];
+    const VALID_ROLE_FILTERS = ['all', 'user', 'char'];
     const DEFAULT_PREFS = {
         mode: 'right',
+        roleFilter: 'all',
         onlyHeadings: false,
         x: null,
         y: null,
@@ -34,6 +36,7 @@
     let isOpen = false;
     let activeMesId = null;
     let refreshTimer = null;
+    let searchTimer = null;
     let resizeSaveTimer = null;
     let scrollRaf = null;
     let mountObserver = null;
@@ -42,6 +45,8 @@
     let isDragging = false;
     let chatScrollEl = null;
     let searchQuery = '';
+    let jumpSeq = 0;
+    let savedChatStyles = null;
     let lastStats = { total: 0, chapters: 0, shown: 0 };
     let boundEvents = [];
     let domListeners = [];
@@ -53,7 +58,9 @@
     let panelEl = null;
     let listEl = null;
     let searchInputEl = null;
-    let onlyHeadingsBtn = null;
+    let userFilterBtn = null;
+    let charFilterBtn = null;
+    let headingFilterBtn = null;
     let statusEl = null;
     let modeButtons = {};
 
@@ -84,6 +91,7 @@
             const parsed = JSON.parse(raw);
             if (parsed && typeof parsed === 'object') {
                 if (VALID_MODES.includes(parsed.mode)) merged.mode = parsed.mode;
+                if (VALID_ROLE_FILTERS.includes(parsed.roleFilter)) merged.roleFilter = parsed.roleFilter;
                 if (typeof parsed.onlyHeadings === 'boolean') merged.onlyHeadings = parsed.onlyHeadings;
                 if (Number.isFinite(parsed.x)) merged.x = parsed.x;
                 if (Number.isFinite(parsed.y)) merged.y = parsed.y;
@@ -122,42 +130,99 @@
         }
     }
 
-    // ─── Markdown 小说目录解析器 ─────────────────────────────────────────────
+    // ─── 主题样式同步（顶栏图标尺寸 + 正文选中高亮配色） ─────────────────────
+
+    function syncTopIconMetrics() {
+        if (!iconEl || typeof hostWin.getComputedStyle !== 'function') return;
+        const holder = hostDoc.getElementById('top-settings-holder') || hostDoc.getElementById('top-bar');
+        if (!holder) return;
+
+        const refIcon =
+            hostDoc.getElementById('rightNavDrawerIcon') ||
+            hostDoc.getElementById('leftNavDrawerIcon') ||
+            Array.from(holder.querySelectorAll('.drawer-icon')).find((el) => el.id !== ICON_ID);
+        if (!refIcon) return;
+
+        try {
+            const cs = hostWin.getComputedStyle(refIcon);
+            if (cs.fontSize && parseFloat(cs.fontSize) > 0) {
+                iconEl.style.fontSize = cs.fontSize;
+            }
+            if (cs.paddingTop !== undefined && cs.padding !== '') {
+                iconEl.style.padding = cs.padding;
+            }
+            const rect = refIcon.getBoundingClientRect?.();
+            if (rect && rect.width > 0 && rect.height > 0) {
+                iconEl.style.width = `${Math.round(rect.width * 10) / 10}px`;
+                iconEl.style.height = `${Math.round(rect.height * 10) / 10}px`;
+            }
+        } catch (_) {
+            // 忽略样式探测异常，保持 CSS 默认值
+        }
+    }
+
+    function syncSelectionHighlightColors() {
+        if (!panelEl || typeof hostWin.getComputedStyle !== 'function') return;
+        const probe =
+            hostDoc.querySelector('#chat .mes_text') ||
+            hostDoc.getElementById('chat') ||
+            hostDoc.body;
+        if (!probe) return;
+
+        try {
+            const sel = hostWin.getComputedStyle(probe, '::selection');
+            const bg = sel?.backgroundColor;
+            const fg = sel?.color;
+            if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') {
+                panelEl.style.setProperty('--st-ctoc-mark-bg', bg);
+                if (fg && fg !== 'rgba(0, 0, 0, 0)' && fg !== 'transparent') {
+                    panelEl.style.setProperty('--st-ctoc-mark-fg', fg);
+                }
+            } else {
+                panelEl.style.removeProperty('--st-ctoc-mark-bg');
+                panelEl.style.removeProperty('--st-ctoc-mark-fg');
+            }
+        } catch (_) {
+            // 不支持伪元素样式探测时自动回退 CSS Highlight/HighlightText
+        }
+    }
+
+    // ─── Markdown 小说目录解析与全文检索索引 ─────────────────────────────────
 
     const TAG_BLOCK_RE = new RegExp('<(style|script)\\b[^>]*>[\\s\\S]*?<\\/\\1>', 'gi');
+    const THINK_BLOCK_RE = new RegExp('<(think|thought)\\b[^>]*>[\\s\\S]*?<\\/\\1>', 'gi');
+    const THINK_OPEN_RE = /<(think|thought)\b[^>]*>/i;
+    const HTML_COMMENT_RE = /<!--[\s\S]*?-->/g;
     const HTML_TAG_RE = /<[^>]+>/g;
-    const ATX_HEADING_RE = /^(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/;
+    const ATX_HEADING_RE = /^[ \t]*(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/;
     const BLOCKQUOTE_RE = /^[ \t]*>[ \t]?(.*)$/;
-    const FENCE_RE = /```[\s\S]*?(?:```|$)/g;
+    const FENCE_MARKER_RE = /^[ \t]{0,3}(`{3,}|~{3,})/;
+    const FENCE_BLOCK_RE = /```[\s\S]*?(?:```|$)/g;
 
-    function stripLeadingNonContent(raw) {
+    function stripNonVisibleBlocks(raw) {
         let s = String(raw ?? '').replace(/^\uFEFF/, '');
-        while (s.length > 0) {
-            const trimmedStart = s.replace(/^[ \t\r\n]+/, '');
-            if (trimmedStart !== s) {
-                s = trimmedStart;
-                continue;
+        s = s.replace(HTML_COMMENT_RE, '');
+        s = s.replace(TAG_BLOCK_RE, '');
+        s = s.replace(THINK_BLOCK_RE, '');
+
+        let pendingThink = false;
+        const openThink = THINK_OPEN_RE.exec(s);
+        if (openThink) {
+            const before = s.slice(0, openThink.index);
+            if (!before.trim()) {
+                pendingThink = true;
+                s = '';
+            } else {
+                s = before;
             }
-            if (s.startsWith('<!--')) {
-                const end = s.indexOf('-->', 4);
-                if (end === -1) return { text: '', pendingThink: false };
-                s = s.slice(end + 3);
-                continue;
-            }
-            const thinkOpen = /^<(think|thought)\b[^>]*>/i.exec(s);
-            if (thinkOpen) {
-                const closeRe = new RegExp('<\\/' + thinkOpen[1] + '\\s*>', 'i');
-                const rest = s.slice(thinkOpen[0].length);
-                const closeMatch = closeRe.exec(rest);
-                if (!closeMatch) {
-                    return { text: '', pendingThink: true };
-                }
-                s = rest.slice(closeMatch.index + closeMatch[0].length);
-                continue;
-            }
-            break;
         }
-        return { text: s, pendingThink: false };
+
+        const unclosedComment = s.indexOf('<!--');
+        if (unclosedComment !== -1) {
+            s = s.slice(0, unclosedComment);
+        }
+
+        return { text: s, pendingThink };
     }
 
     function decodeBasicEntities(text) {
@@ -190,27 +255,74 @@
         return s.slice(0, maxLen).trimEnd() + '…';
     }
 
-    function extractPlainPreview(raw, maxLen) {
-        let s = String(raw ?? '').slice(0, 2400);
+    function toPlainLines(raw) {
+        let s = String(raw ?? '');
         s = s.replace(TAG_BLOCK_RE, ' ');
-        s = s.replace(/<!--[\s\S]*?-->/g, ' ');
-        s = s.replace(FENCE_RE, ' [代码块] ');
+        s = s.replace(HTML_COMMENT_RE, ' ');
         s = s.replace(/<br\s*\/?>/gi, '\n');
         s = s.replace(/<\/(?:p|div|li|h[1-6]|blockquote)>/gi, '\n');
         s = s.replace(HTML_TAG_RE, '');
         s = decodeBasicEntities(s);
 
-        const lines = s
+        return s
             .split(/\r?\n/)
-            .map(line =>
+            .map((line) =>
                 stripInlineMarkdown(line)
                     .replace(/^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+|\d+[.)][ \t]+)/, '')
                     .replace(/[ \t]+/g, ' ')
                     .trim(),
             )
             .filter(Boolean);
+    }
 
-        return truncateText(lines.join('\n'), maxLen);
+    function extractPlainPreview(raw, maxLen) {
+        const sample = String(raw ?? '').slice(0, 2400).replace(FENCE_BLOCK_RE, ' [代码块] ');
+        return truncateText(toPlainLines(sample).join('\n'), maxLen);
+    }
+
+    function getFullPlainText(entry) {
+        if (entry.fullPlainText !== null) return entry.fullPlainText;
+        const { text: visible } = stripNonVisibleBlocks(entry.rawMes);
+        // 保留全文全部可见段落与代码块内文字，确保长消息任何位置都能被检索到
+        const plain = toPlainLines(visible).join('\n');
+        entry.fullPlainText = plain;
+        entry.fullPlainLower = plain.toLowerCase();
+        return plain;
+    }
+
+    function getRawLower(entry) {
+        if (entry.rawLower === null) {
+            entry.rawLower = entry.rawMes.toLowerCase();
+        }
+        return entry.rawLower;
+    }
+
+    function findFirstHeadingLine(lines) {
+        let fenceChar = '';
+        let fenceLen = 0;
+
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+            const fm = FENCE_MARKER_RE.exec(line);
+            if (fm) {
+                const marker = fm[1];
+                if (!fenceChar) {
+                    fenceChar = marker[0];
+                    fenceLen = marker.length;
+                } else if (marker[0] === fenceChar && marker.length >= fenceLen) {
+                    fenceChar = '';
+                    fenceLen = 0;
+                }
+                continue;
+            }
+            if (fenceChar) continue;
+
+            const hm = ATX_HEADING_RE.exec(line);
+            if (hm) {
+                return { lineIndex: i, level: hm[1].length, rawTitle: hm[2] };
+            }
+        }
+        return null;
     }
 
     function parseFloorEntry(message, index) {
@@ -218,7 +330,8 @@
         const isUser = Boolean(msg.is_user);
         const isSystem = Boolean(msg.is_system);
         const sender = String(msg.name || (isUser ? '我' : '角色'));
-        const { text: stripped, pendingThink } = stripLeadingNonContent(msg.mes);
+        const rawMes = String(msg.mes ?? '');
+        const { text: stripped, pendingThink } = stripNonVisibleBlocks(rawMes);
 
         let hasHeading = false;
         let headingLevel = 0;
@@ -229,19 +342,16 @@
         if (pendingThink && !stripped) {
             detail = '（思考中…）';
         } else if (stripped) {
-            const sample = stripped.slice(0, 2400);
-            const lines = sample.split(/\r?\n/);
-            let idx = 0;
-            while (idx < lines.length && lines[idx].trim() === '') idx++;
-
-            const headingMatch = idx < lines.length ? ATX_HEADING_RE.exec(lines[idx]) : null;
-            if (headingMatch) {
+            const lines = stripped.split(/\r?\n/);
+            // 扫描全文，提取文章内第一个 Markdown 标题（忽略代码块内注释行）
+            const heading = findFirstHeadingLine(lines);
+            if (heading) {
                 hasHeading = true;
-                headingLevel = headingMatch[1].length;
-                const cleanHeading = stripInlineMarkdown(headingMatch[2]).trim();
-                title = cleanHeading || headingMatch[2].trim();
+                headingLevel = heading.level;
+                const cleanHeading = stripInlineMarkdown(heading.rawTitle).trim();
+                title = cleanHeading || heading.rawTitle.trim();
 
-                idx++;
+                let idx = heading.lineIndex + 1;
                 while (idx < lines.length && lines[idx].trim() === '') idx++;
 
                 if (idx < lines.length && BLOCKQUOTE_RE.test(lines[idx])) {
@@ -256,7 +366,6 @@
                         quoteLines.push(stripInlineMarkdown(content).trim());
                         idx++;
                     }
-                    // 去除引用块首尾空行，保留内部段落换行
                     while (quoteLines.length && quoteLines[0] === '') quoteLines.shift();
                     while (quoteLines.length && quoteLines[quoteLines.length - 1] === '') quoteLines.pop();
                     if (quoteLines.length > 0) {
@@ -268,10 +377,17 @@
                 if (!detail) {
                     const afterHeading = lines.slice(idx).join('\n');
                     detail = extractPlainPreview(afterHeading, 180);
+                    if (!detail) {
+                        const withoutHeading = lines
+                            .slice(0, heading.lineIndex)
+                            .concat(lines.slice(heading.lineIndex + 1))
+                            .join('\n');
+                        detail = extractPlainPreview(withoutHeading, 180);
+                    }
                     detailSource = 'text';
                 }
             } else {
-                detail = extractPlainPreview(sample, 180);
+                detail = extractPlainPreview(stripped, 180);
                 detailSource = 'text';
             }
         }
@@ -286,13 +402,61 @@
             isUser,
             isSystem,
             sender,
+            senderLower: sender.toLowerCase(),
+            rawMes,
+            rawLower: null,
+            fullPlainText: null,
+            fullPlainLower: null,
             hasHeading,
             headingLevel,
             title,
+            titleLower: title.toLowerCase(),
             detail,
             detailSource,
-            searchText: `${index} ${sender} ${title} ${detail}`.toLowerCase(),
         };
+    }
+
+    function buildSearchSnippet(sourceText, queryLower) {
+        const text = String(sourceText ?? '');
+        const lower = text.toLowerCase();
+        const pos = lower.indexOf(queryLower);
+        if (pos === -1) return '';
+
+        const start = Math.max(0, pos - 40);
+        const end = Math.min(text.length, pos + queryLower.length + 96);
+        let snippet = text.slice(start, end).replace(/\s+/g, ' ').trim();
+        if (start > 0) snippet = '…' + snippet;
+        if (end < text.length) snippet = snippet + '…';
+        return snippet;
+    }
+
+    function appendHighlightedText(container, text, queryLower) {
+        const source = String(text ?? '');
+        if (!queryLower) {
+            container.textContent = source;
+            return;
+        }
+        const lower = source.toLowerCase();
+        const qLen = queryLower.length;
+        let cursor = 0;
+        let marks = 0;
+
+        while (cursor < source.length && marks < 20) {
+            const hit = lower.indexOf(queryLower, cursor);
+            if (hit === -1) break;
+            if (hit > cursor) {
+                container.appendChild(hostDoc.createTextNode(source.slice(cursor, hit)));
+            }
+            const mark = hostDoc.createElement('mark');
+            mark.className = 'st-ctoc-mark';
+            mark.textContent = source.slice(hit, hit + qLen);
+            container.appendChild(mark);
+            cursor = hit + qLen;
+            marks++;
+        }
+        if (cursor < source.length) {
+            container.appendChild(hostDoc.createTextNode(source.slice(cursor)));
+        }
     }
 
     // ─── UI 构建 ──────────────────────────────────────────────────────────────
@@ -313,8 +477,28 @@
         return btn;
     }
 
+    function makeFilterButton(label, title, onClick) {
+        const btn = hostDoc.createElement('button');
+        btn.type = 'button';
+        btn.className = 'st-ctoc-filter-btn';
+        btn.textContent = label;
+        btn.title = title;
+        btn.setAttribute('aria-label', title);
+        addDomListener(btn, 'click', (e) => {
+            e.stopPropagation();
+            onClick(e);
+        });
+        return btn;
+    }
+
+    function syncFilterButtonsUI() {
+        userFilterBtn?.classList.toggle('is-active', prefs.roleFilter === 'user');
+        charFilterBtn?.classList.toggle('is-active', prefs.roleFilter === 'char');
+        headingFilterBtn?.classList.toggle('is-active', prefs.onlyHeadings);
+    }
+
     function buildUI() {
-        // 顶栏入口按钮：不加 .drawer-toggle 以免卷入酒馆原生互斥逻辑
+        // 顶栏入口按钮：不加 .drawer-toggle 以免卷入酒馆原生互斥逻辑，通过运行时测量对齐其他图标尺寸
         drawerEl = hostDoc.createElement('div');
         drawerEl.id = DRAWER_ID;
         drawerEl.className = 'drawer';
@@ -385,34 +569,53 @@
         header.appendChild(actions);
         panelEl.appendChild(header);
 
-        // 搜索与筛选
+        // 搜索与紧凑筛选栏：输入框、U（仅用户）、C（仅角色）、#（仅章节）
         const toolbar = hostDoc.createElement('div');
         toolbar.className = 'st-ctoc-toolbar';
 
         searchInputEl = hostDoc.createElement('input');
         searchInputEl.type = 'search';
         searchInputEl.className = 'st-ctoc-search text_pole';
-        searchInputEl.placeholder = '搜索楼层 / 标题 / 内容…';
+        searchInputEl.placeholder = '搜索全文 / 楼层号…';
         addDomListener(searchInputEl, 'input', () => {
-            searchQuery = searchInputEl.value.trim().toLowerCase();
-            renderList();
+            clearTimeout(searchTimer);
+            const nextQuery = searchInputEl.value.trim().toLowerCase();
+            if (!nextQuery) {
+                searchQuery = '';
+                renderList();
+                return;
+            }
+            searchTimer = setTimeout(() => {
+                searchTimer = null;
+                searchQuery = nextQuery;
+                renderList();
+            }, 60);
         });
 
-        onlyHeadingsBtn = hostDoc.createElement('button');
-        onlyHeadingsBtn.type = 'button';
-        onlyHeadingsBtn.className = 'st-ctoc-pill';
-        onlyHeadingsBtn.title = '仅显示头部包含 Markdown 标题的楼层';
-        onlyHeadingsBtn.textContent = '仅看章节';
-        onlyHeadingsBtn.classList.toggle('is-active', prefs.onlyHeadings);
-        addDomListener(onlyHeadingsBtn, 'click', () => {
-            prefs.onlyHeadings = !prefs.onlyHeadings;
-            onlyHeadingsBtn.classList.toggle('is-active', prefs.onlyHeadings);
+        userFilterBtn = makeFilterButton('U', '仅显示用户楼层 (User)', () => {
+            prefs.roleFilter = prefs.roleFilter === 'user' ? 'all' : 'user';
+            syncFilterButtonsUI();
             savePrefs();
             renderList();
         });
+        charFilterBtn = makeFilterButton('C', '仅显示角色楼层 (Character)', () => {
+            prefs.roleFilter = prefs.roleFilter === 'char' ? 'all' : 'char';
+            syncFilterButtonsUI();
+            savePrefs();
+            renderList();
+        });
+        headingFilterBtn = makeFilterButton('#', '仅显示包含 Markdown 标题的章节', () => {
+            prefs.onlyHeadings = !prefs.onlyHeadings;
+            syncFilterButtonsUI();
+            savePrefs();
+            renderList();
+        });
+        syncFilterButtonsUI();
 
         toolbar.appendChild(searchInputEl);
-        toolbar.appendChild(onlyHeadingsBtn);
+        toolbar.appendChild(userFilterBtn);
+        toolbar.appendChild(charFilterBtn);
+        toolbar.appendChild(headingFilterBtn);
         panelEl.appendChild(toolbar);
 
         // 目录列表容器（事件委托，轻量高效）
@@ -459,7 +662,6 @@
             }
         });
 
-        // 悬浮模式拖拽（Pointer Events 兼容鼠标与触控）
         bindFloatDrag(header);
         bindFloatResizeObserver();
 
@@ -486,6 +688,7 @@
         }, true);
 
         addDomListener(hostWin, 'resize', () => {
+            syncTopIconMetrics();
             if (isOpen && prefs.mode === 'float') {
                 applyFloatBounds();
             }
@@ -496,6 +699,8 @@
         holder.appendChild(drawerEl);
         hostDoc.body.appendChild(panelEl);
 
+        syncTopIconMetrics();
+        syncSelectionHighlightColors();
         applyModeUI();
     }
 
@@ -642,6 +847,8 @@
         syncBodyReplaceClasses();
 
         if (isOpen) {
+            syncTopIconMetrics();
+            syncSelectionHighlightColors();
             if (prefs.mode === 'float') {
                 applyFloatBounds();
             }
@@ -653,7 +860,7 @@
         }
     }
 
-    // ─── 目录渲染与实时同步 ──────────────────────────────────────────────────
+    // ─── 目录渲染、全文搜索与实时同步 ───────────────────────────────────────
 
     function refreshList() {
         const ctx = getContext();
@@ -670,29 +877,74 @@
         syncActiveFloor();
     }
 
+    function matchEntry(entry, queryLower, numericTarget) {
+        if (prefs.roleFilter === 'user' && !entry.isUser) return null;
+        if (prefs.roleFilter === 'char' && entry.isUser) return null;
+        if (prefs.onlyHeadings && !entry.hasHeading) return null;
+
+        if (!queryLower) {
+            return { entry, isFloorMatch: false, snippet: null };
+        }
+
+        const isFloorMatch = numericTarget !== null && entry.index === numericTarget;
+        const titleHit = entry.titleLower.includes(queryLower);
+        const senderHit = entry.senderLower.includes(queryLower);
+
+        const plain = getFullPlainText(entry);
+        const plainHit = entry.fullPlainLower.includes(queryLower);
+        const rawHit = !plainHit && getRawLower(entry).includes(queryLower);
+
+        if (!isFloorMatch && !titleHit && !senderHit && !plainHit && !rawHit) {
+            return null;
+        }
+
+        let snippet = null;
+        if (plainHit) {
+            snippet = buildSearchSnippet(plain, queryLower);
+        } else if (rawHit) {
+            snippet = buildSearchSnippet(entry.rawMes, queryLower);
+        }
+
+        return { entry, isFloorMatch, snippet };
+    }
+
     function renderList() {
         if (!listEl || !statusEl) return;
-        const filtered = currentEntries.filter((entry) => {
-            if (prefs.onlyHeadings && !entry.hasHeading) return false;
-            if (searchQuery && !entry.searchText.includes(searchQuery)) return false;
-            return true;
-        });
-        lastStats.shown = filtered.length;
+        const queryLower = searchQuery;
+        const numericTarget = queryLower && /^\d+$/.test(queryLower) ? Number(queryLower) : null;
+
+        const matches = [];
+        for (let i = 0; i < currentEntries.length; i++) {
+            const hit = matchEntry(currentEntries[i], queryLower, numericTarget);
+            if (hit) matches.push(hit);
+        }
+
+        // 数字搜索时将精确匹配的楼层置顶，方便直接跳转
+        if (numericTarget !== null && matches.length > 1) {
+            matches.sort((a, b) => {
+                if (a.isFloorMatch !== b.isFloorMatch) return a.isFloorMatch ? -1 : 1;
+                return a.entry.index - b.entry.index;
+            });
+        }
+
+        lastStats.shown = matches.length;
 
         const frag = hostDoc.createDocumentFragment();
-        if (filtered.length === 0) {
+        if (matches.length === 0) {
             const empty = hostDoc.createElement('div');
             empty.className = 'st-ctoc-empty';
             if (currentEntries.length === 0) {
                 empty.textContent = '当前暂无聊天楼层';
-            } else if (searchQuery) {
-                empty.textContent = '未找到匹配的楼层';
+            } else if (queryLower) {
+                empty.textContent = '未找到匹配的楼层或文本';
+            } else if (prefs.onlyHeadings) {
+                empty.textContent = '当前筛选下没有以 Markdown 标题开头的章节';
             } else {
-                empty.textContent = '当前聊天中还没有以 Markdown 标题开头的章节';
+                empty.textContent = '当前筛选下暂无楼层';
             }
             frag.appendChild(empty);
         } else {
-            for (const entry of filtered) {
+            for (const { entry, isFloorMatch, snippet } of matches) {
                 const item = hostDoc.createElement('button');
                 item.type = 'button';
                 item.className = 'st-ctoc-item';
@@ -710,13 +962,18 @@
 
                 const floor = hostDoc.createElement('span');
                 floor.className = 'st-ctoc-floor';
+                if (isFloorMatch) floor.classList.add('is-floor-match');
                 floor.textContent = `#${entry.index}`;
                 head.appendChild(floor);
 
                 const title = hostDoc.createElement('span');
                 title.className = 'st-ctoc-item-title';
-                title.textContent = entry.title;
                 title.title = entry.title;
+                if (queryLower) {
+                    appendHighlightedText(title, entry.title, queryLower);
+                } else {
+                    title.textContent = entry.title;
+                }
                 head.appendChild(title);
 
                 if (entry.isSystem) {
@@ -734,10 +991,18 @@
 
                 const detail = hostDoc.createElement('div');
                 detail.className = 'st-ctoc-item-detail';
-                if (entry.detailSource === 'quote') {
-                    detail.classList.add('is-quote');
+                if (queryLower && snippet !== null) {
+                    appendHighlightedText(detail, snippet, queryLower);
+                } else {
+                    if (entry.detailSource === 'quote') {
+                        detail.classList.add('is-quote');
+                    }
+                    if (queryLower) {
+                        appendHighlightedText(detail, entry.detail, queryLower);
+                    } else {
+                        detail.textContent = entry.detail;
+                    }
                 }
-                detail.textContent = entry.detail;
 
                 item.appendChild(head);
                 item.appendChild(detail);
@@ -746,7 +1011,7 @@
         }
 
         listEl.replaceChildren(frag);
-        const filterPart = lastStats.shown !== lastStats.total ? `（筛选 ${lastStats.shown}）` : '';
+        const filterPart = lastStats.shown !== lastStats.total ? `（匹配 ${lastStats.shown}）` : '';
         statusEl.textContent = `共 ${lastStats.total} 楼 · ${lastStats.chapters} 章${filterPart}`;
     }
 
@@ -831,13 +1096,22 @@
         }
     }
 
-    // ─── 楼层跳转（自动兼容截断懒加载） ────────────────────────────────────
+    // ─── 无滚动等待的瞬时淡入淡出跳转 ────────────────────────────────────────
 
     function waitMs(ms) {
         return new Promise((resolve) => setTimeout(resolve, ms));
     }
 
-    async function ensureFloorRendered(mesid) {
+    function restoreChatStylesNow() {
+        if (!savedChatStyles) return;
+        const { el, opacity, transition, scrollBehavior } = savedChatStyles;
+        el.style.opacity = opacity;
+        el.style.transition = transition;
+        el.style.scrollBehavior = scrollBehavior;
+        savedChatStyles = null;
+    }
+
+    async function loadFloorIntoDOM(mesid) {
         let target = hostDoc.querySelector(`#chat .mes[mesid="${mesid}"]`);
         if (target) return target;
 
@@ -845,34 +1119,27 @@
         const chatLen = Array.isArray(ctx?.chat) ? ctx.chat.length : 0;
         if (mesid < 0 || mesid >= chatLen) return null;
 
-        // 优先使用酒馆自带的 /chat-jump 一次性加载到目标楼层
-        if (ctx?.SlashCommandParser?.commands?.['chat-jump'] && typeof ctx.executeSlashCommandsWithOptions === 'function') {
-            try {
-                await ctx.executeSlashCommandsWithOptions(`/chat-jump ${mesid}`, { showOutput: false });
-                await waitMs(120);
-                target = hostDoc.querySelector(`#chat .mes[mesid="${mesid}"]`);
-                if (target) return target;
-            } catch (_) {
-                // 回退至点击 #show_more_messages
-            }
-        }
-
-        // 回退方案：循环触发加载更多消息，直到目标楼层出现在 DOM
-        for (let step = 0; step < 50; step++) {
+        // 直接循环触发 #show_more_messages 加载缺失楼层，绕过酒馆 /chat-jump 自带的慢速 smooth 滚动
+        const maxSteps = Math.min(500, Math.max(80, chatLen));
+        let stallCount = 0;
+        for (let step = 0; step < maxSteps; step++) {
             const showMoreBtn = hostDoc.getElementById('show_more_messages');
             const firstMes = hostDoc.querySelector('#chat .mes[mesid]');
             const firstId = firstMes ? Number(firstMes.getAttribute('mesid')) : NaN;
             if (!showMoreBtn || (Number.isFinite(firstId) && firstId <= mesid)) break;
 
             showMoreBtn.click();
-            await waitMs(90);
+            await waitMs(20);
             target = hostDoc.querySelector(`#chat .mes[mesid="${mesid}"]`);
             if (target) return target;
 
             const nextFirstMes = hostDoc.querySelector('#chat .mes[mesid]');
             const nextFirstId = nextFirstMes ? Number(nextFirstMes.getAttribute('mesid')) : NaN;
             if (Number.isFinite(firstId) && Number.isFinite(nextFirstId) && nextFirstId >= firstId) {
-                break;
+                stallCount++;
+                if (stallCount >= 6) break;
+            } else {
+                stallCount = 0;
             }
         }
 
@@ -880,36 +1147,81 @@
     }
 
     async function jumpToFloor(mesid) {
-        const target = await ensureFloorRendered(mesid);
         const chatEl = hostDoc.getElementById('chat');
-        if (!target || !chatEl) {
+        if (!chatEl) {
+            notifyInfo(`未能定位到第 #${mesid} 楼：未找到聊天容器`);
+            return;
+        }
+
+        // 移动端抽屉占满全屏时，先收起面板再执行淡入淡出跳转
+        if ((hostWin.innerWidth || 1280) <= 1000 && prefs.mode !== 'float') {
+            setOpen(false);
+        }
+
+        const mySeq = ++jumpSeq;
+        if (!savedChatStyles || savedChatStyles.el !== chatEl) {
+            restoreChatStylesNow();
+            savedChatStyles = {
+                el: chatEl,
+                opacity: chatEl.style.opacity,
+                transition: chatEl.style.transition,
+                scrollBehavior: chatEl.style.scrollBehavior,
+            };
+        }
+
+        // 1. 快速淡出
+        chatEl.style.transition = 'opacity 70ms ease-out';
+        chatEl.style.opacity = '0.08';
+        await waitMs(75);
+        if (disposed || mySeq !== jumpSeq) return;
+
+        // 2. 如目标楼层尚未渲染，在淡出状态下直接静默加载（避免闪跳）
+        const target = await loadFloorIntoDOM(mesid);
+        if (disposed || mySeq !== jumpSeq) return;
+
+        if (!target) {
+            chatEl.style.transition = 'opacity 140ms ease-in';
+            chatEl.style.opacity = savedChatStyles?.opacity || '';
+            await waitMs(150);
+            if (mySeq === jumpSeq) restoreChatStylesNow();
             notifyInfo(`未能定位到第 #${mesid} 楼，可能尚未渲染或索引无效`);
             return;
         }
 
         const style = hostWin.getComputedStyle?.(target);
         if (style && style.display === 'none') {
+            chatEl.style.transition = 'opacity 140ms ease-in';
+            chatEl.style.opacity = savedChatStyles?.opacity || '';
+            await waitMs(150);
+            if (mySeq === jumpSeq) restoreChatStylesNow();
             notifyInfo(`第 #${mesid} 楼当前被隐藏，无法滚动定位`);
             return;
         }
 
-        // 移动端抽屉占满全屏时，跳转后自动收起面板以便查看正文
-        if ((hostWin.innerWidth || 1280) <= 1000 && prefs.mode !== 'float') {
-            setOpen(false);
-        }
-
+        // 3. 绕过 smooth 滚动，瞬时定位到目标楼层
+        chatEl.style.scrollBehavior = 'auto';
         const elRect = target.getBoundingClientRect();
         const chatRect = chatEl.getBoundingClientRect();
         const scrollTop = Math.max(0, elRect.top - chatRect.top + chatEl.scrollTop - 10);
-        chatEl.scrollTo({ top: scrollTop, behavior: 'smooth' });
+        chatEl.scrollTop = scrollTop;
+        chatEl.style.scrollBehavior = savedChatStyles?.scrollBehavior || '';
 
         activeMesId = mesid;
         updateActiveHighlight();
 
+        // 4. 淡入并触发轻量脉冲高亮
+        chatEl.style.transition = 'opacity 160ms ease-out';
+        chatEl.style.opacity = savedChatStyles?.opacity || '1';
+
         target.classList.remove('st-ctoc-flash');
-        void target.offsetWidth; // 强制重排以重新触发高亮动画
+        void target.offsetWidth;
         target.classList.add('st-ctoc-flash');
-        setTimeout(() => target.classList.remove('st-ctoc-flash'), 1700);
+        setTimeout(() => target.classList.remove('st-ctoc-flash'), 1300);
+
+        await waitMs(170);
+        if (!disposed && mySeq === jumpSeq) {
+            restoreChatStylesNow();
+        }
     }
 
     // ─── 酒馆事件绑定与生命周期 ──────────────────────────────────────────────
@@ -948,10 +1260,13 @@
 
     function teardown() {
         disposed = true;
+        jumpSeq++;
         clearTimeout(refreshTimer);
+        clearTimeout(searchTimer);
         clearTimeout(resizeSaveTimer);
         clearTimeout(mountRetryTimer);
         detachChatScrollListener();
+        restoreChatStylesNow();
 
         if (mountObserver) {
             mountObserver.disconnect();
@@ -988,7 +1303,6 @@
         drawerEl?.remove();
         panelEl?.remove();
 
-        // 若是酒馆助手脚本注入的 style，则一并移除
         if (isEmbeddedIframe) {
             hostDoc.getElementById(STYLE_ID)?.remove();
         }
@@ -1026,7 +1340,6 @@
         buildUI();
 
         if (!bindTavernEvents()) {
-            // 若脚本早于 SillyTavern 上下文就绪，短延迟重试一次绑定事件
             let retries = 0;
             const retryBind = () => {
                 if (disposed || retries++ >= 12) return;
