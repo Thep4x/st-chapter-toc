@@ -13,9 +13,9 @@ $manifest = $manifestText | ConvertFrom-Json
 $css = [System.IO.File]::ReadAllText($cssPath, $utf8)
 $js = [System.IO.File]::ReadAllText($jsPath, $utf8)
 
-# 安全检查：防止内联进 JS-Slash-Runner 的 <script type="module"> 时意外闭合标签
-if ($css -match '</script' -or $js -match '</script') {
-    throw '检测到非法字面量 </script，可能破坏 JS-Slash-Runner iframe 注入。'
+# 安全检查：防止内联进 JS-Slash-Runner 的 <script type="module"> 时触发 HTML5 脚本状态机（<!-- + <script 会进入双转义态导致 </script> 无法闭合）
+if ($css -match '<!--|</?script' -or $js -match '<!--|</?script') {
+    throw '检测到危险 HTML 脚本字面量（<!-- / <script / </script），会破坏 JS-Slash-Runner iframe <script> 解析。'
 }
 if (-not $js.Contains('pagehide')) {
     throw 'index.js 缺少 pagehide 清理钩子，可能被 JS-Slash-Runner 注入 Proxy 清理器。'

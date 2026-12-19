@@ -363,7 +363,7 @@
     const TAG_BLOCK_RE = new RegExp('<(style|script)\\b[^>]*>[\\s\\S]*?<\\/\\1>', 'gi');
     const THINK_BLOCK_RE = new RegExp('<(think|thought)\\b[^>]*>[\\s\\S]*?<\\/\\1>', 'gi');
     const THINK_OPEN_RE = /<(think|thought)\b[^>]*>/i;
-    const HTML_COMMENT_RE = /<!--[\s\S]*?-->/g;
+    const HTML_COMMENT_RE = new RegExp('<' + '!--[\\s\\S]*?-->', 'g');
     const HTML_TAG_RE = /<[^>]+>/g;
     const ATX_HEADING_RE = /^[ \t]*(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/;
     const BLOCKQUOTE_RE = /^[ \t]*>[ \t]?(.*)$/;
@@ -388,7 +388,7 @@
             }
         }
 
-        const unclosedComment = s.indexOf('<!--');
+        const unclosedComment = s.indexOf('<' + '!--');
         if (unclosedComment !== -1) {
             s = s.slice(0, unclosedComment);
         }
@@ -454,7 +454,7 @@
     function getFullPlainText(entry) {
         if (entry.fullPlainText !== null) return entry.fullPlainText;
         const { text: visible } = stripNonVisibleBlocks(entry.rawMes);
-        // 保留全文全部可见段落与代码块内文字，排除 <style>/<script>/<think>/HTML 标签属性
+        // 保留全文全部可见段落与代码块内文字，排除 style / script / think 与 HTML 标签属性
         const plain = toPlainLines(visible).join('\n');
         entry.fullPlainText = plain;
         entry.fullPlainLower = plain.toLowerCase();
