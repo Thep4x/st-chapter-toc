@@ -368,10 +368,6 @@ body.st-ctoc-replace-right #right-nav-panel {
     color: var(--st-ctoc-mark-fg);
 }
 
-.st-ctoc-item.is-user .st-ctoc-floor:not(.is-floor-match) {
-    color: var(--SmartThemeUnderlineColor, inherit);
-}
-
 .st-ctoc-item.is-assistant.is-heading .st-ctoc-floor:not(.is-floor-match) {
     color: var(--st-ctoc-accent);
 }

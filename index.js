@@ -165,8 +165,11 @@
             if (cs.fontSize && parseFloat(cs.fontSize) > 0) {
                 iconEl.style.fontSize = cs.fontSize;
             }
-            if (cs.paddingTop !== undefined && cs.padding !== '') {
-                iconEl.style.padding = cs.padding;
+            const pad = cs.padding || (cs.paddingTop !== undefined
+                ? `${cs.paddingTop} ${cs.paddingRight} ${cs.paddingBottom} ${cs.paddingLeft}`
+                : '');
+            if (pad && !pad.includes('undefined')) {
+                iconEl.style.padding = pad;
             }
             const rect = refIcon.getBoundingClientRect?.();
             if (rect && rect.width > 0 && rect.height > 0) {
@@ -451,18 +454,11 @@
     function getFullPlainText(entry) {
         if (entry.fullPlainText !== null) return entry.fullPlainText;
         const { text: visible } = stripNonVisibleBlocks(entry.rawMes);
-        // 保留全文全部可见段落与代码块内文字，确保长消息任何位置都能被检索到
+        // 保留全文全部可见段落与代码块内文字，排除 <style>/<script>/<think>/HTML 标签属性
         const plain = toPlainLines(visible).join('\n');
         entry.fullPlainText = plain;
         entry.fullPlainLower = plain.toLowerCase();
         return plain;
-    }
-
-    function getRawLower(entry) {
-        if (entry.rawLower === null) {
-            entry.rawLower = entry.rawMes.toLowerCase();
-        }
-        return entry.rawLower;
     }
 
     function findFirstHeadingLine(lines) {
@@ -577,7 +573,6 @@
             sender,
             senderLower: sender.toLowerCase(),
             rawMes,
-            rawLower: null,
             fullPlainText: null,
             fullPlainLower: null,
             hasHeading,
@@ -1011,7 +1006,6 @@
         if (isOpen) {
             syncTopIconMetrics();
             syncPanelSurfaceStyles();
-            syncSelectionHighlightColors();
             if (prefs.mode === 'float') {
                 applyFloatBounds();
             }
@@ -1027,6 +1021,7 @@
 
     function refreshList() {
         syncBubbleStyles();
+        syncSelectionHighlightColors();
         const ctx = getContext();
         const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
         const prevEntries = currentEntries;
@@ -1074,18 +1069,12 @@
 
         const plain = getFullPlainText(entry);
         const plainHit = entry.fullPlainLower.includes(queryLower);
-        const rawHit = !plainHit && getRawLower(entry).includes(queryLower);
 
-        if (!isFloorMatch && !titleHit && !senderHit && !plainHit && !rawHit) {
+        if (!isFloorMatch && !titleHit && !senderHit && !plainHit) {
             return null;
         }
 
-        let snippet = null;
-        if (plainHit) {
-            snippet = buildSearchSnippet(plain, queryLower);
-        } else if (rawHit) {
-            snippet = buildSearchSnippet(entry.rawMes, queryLower);
-        }
+        const snippet = plainHit ? buildSearchSnippet(plain, queryLower) : null;
 
         return { entry, isFloorMatch, snippet };
     }
@@ -1480,7 +1469,7 @@
                     cachedChapters = 0;
                     if (isOpen) {
                         attachChatScrollListener();
-                        syncSelectionHighlightColors();
+                        syncPanelSurfaceStyles();
                     }
                     debouncedRefresh();
                 }
