@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>章节目录本地测试</title>
+<style>
+    :root {
+        --topBarBlockSize: 45px;
+        --sheldWidth: 55vw;
+        --SmartThemeBlurTintColor: #272930;
+        --SmartThemeBodyColor: #f0eff3;
+        --SmartThemeQuoteColor: #efb16e;
+        --SmartThemeEmColor: #bdbbc8;
+    }
+    body { margin: 0; font: 16px system-ui; background: #14161c; color: #ececf0; }
+    #top-settings-holder { display: flex; justify-content: center; height: 45px; }
+    .drawer-icon { display: grid; place-items: center; width: 40px; height: 40px; }
+    #sheld { margin: auto; width: var(--sheldWidth); }
+    #chat { height: calc(100dvh - 95px); overflow: auto; }
+    .mes { min-height: 100px; padding: 12px; white-space: pre-line; }
+    .mes[is_user=true] { background: #33394a; }
+    .mes[is_user=false] { background: #313139; }
+    .drawer-content { background: #272930; }
+    @media (max-width: 1000px) { #sheld { width: 100%; } }
+    /* 用占位字形模拟宿主图标的占位宽度，不依赖网络字体。 */
+    .fa-solid { font-style: normal; }
+    .fa-solid::before { content: '☰'; }
+    .fa-book-open::before { content: '▤'; }
+    .fa-window-maximize::before { content: '▣'; }
+    .fa-bookmark::before { content: '◆'; }
+    .fa-keyboard::before { content: '⌨'; }
+    .fa-table-columns::before { content: '◧'; }
+    .fa-up-down-left-right::before { content: '✥'; }
+    .fa-rotate-right::before { content: '↻'; }
+    .fa-xmark::before { content: '✕'; }
+    .fa-angles-up::before { content: '▲'; }
+    .fa-angles-down::before { content: '▼'; }
+    .fa-crosshairs::before { content: '◎'; }
+    .fa-chevron-left::before { content: '‹'; }
+    .fa-chevron-right::before { content: '›'; }
+</style>
+<div id="top-settings-holder">
+    <div><div class="drawer-icon" id="leftNavDrawerIcon">◧</div></div>
+    <div><div class="drawer-icon" id="rightNavDrawerIcon">◨</div></div>
+</div>
+<div id="left-nav-panel" class="drawer-content"></div>
+<div id="right-nav-panel" class="drawer-content openDrawer"></div>
+<div id="sheld">
+    <div id="chat"></div>
+    <div id="form_sheld"><div id="send_form"></div></div>
+</div>
+<script>
+    const events = new EventTarget();
+    const names = ['CHAT_CHANGED', 'MESSAGE_EDITED', 'MESSAGE_RECEIVED', 'MESSAGE_DELETED', 'MORE_MESSAGES_LOADED'];
+    const context = {
+        chat: [],
+        event_types: Object.fromEntries(names.map(n => [n, n])),
+        eventSource: {
+            on: (type, fn) => events.addEventListener(type, fn),
+            off: (type, fn) => events.removeEventListener(type, fn),
+        },
+    };
+    window.SillyTavern = { getContext: () => context };
+    function emit(type) { events.dispatchEvent(new Event(type)); }
+    function setChat(count, start = 0) {
+        context.chat = Array.from({ length: count }, (_, i) => ({
+            is_user: i % 2 === 1,
+            name: i % 2 ? '旅人' : '讲述者',
+            mes: i % 2 ? '沿着河岸向北，寻找地图上的桥。' :
+                '## 第' + i + '章 · 雾里的灯塔\n> 潮水退去，石阶上还留着浅浅的脚印。\n海风吹过。\n远处传来汽笛声。',
+        }));
+        const nodes = context.chat.slice(start).map((m, i) => {
+            const node = document.createElement('div');
+            node.className = 'mes';
+            node.setAttribute('mesid', start + i);
+            node.setAttribute('is_user', m.is_user);
+            node.textContent = m.mes;
+            return node;
+        });
+        document.querySelector('#chat').replaceChildren(...nodes);
+        emit('CHAT_CHANGED');
+    }
+</script>
+</html>

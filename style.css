@@ -19,6 +19,121 @@ body.st-ctoc-replace-right #right-nav-panel {
     transform-origin: center;
 }
 
+/* 入口 2：可拖动并贴靠上下左右视口边缘的小型书签按钮 */
+#st-chapter-toc-bookmark {
+    position: fixed;
+    z-index: 3025;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
+    margin: 0;
+    line-height: 1;
+    text-transform: none;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.2));
+    background-color: var(--SmartThemeBlurTintColor, var(--SmartThemeChatTintColor, rgba(23, 23, 23, 0.88)));
+    color: var(--SmartThemeBodyColor, rgb(220, 220, 210));
+    backdrop-filter: blur(var(--SmartThemeBlurStrength, 8px));
+    -webkit-backdrop-filter: blur(var(--SmartThemeBlurStrength, 8px));
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.24);
+    font-size: 13px;
+    opacity: 0.78;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    transition: opacity 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+
+#st-chapter-toc-bookmark:hover {
+    opacity: 1;
+}
+
+#st-chapter-toc-bookmark.is-open {
+    opacity: 1;
+    color: var(--SmartThemeQuoteColor, rgb(225, 138, 36));
+    border-color: var(--SmartThemeQuoteColor, rgb(225, 138, 36));
+}
+
+#st-chapter-toc-bookmark.edge-right {
+    width: 28px;
+    height: 44px;
+    border-right: none;
+    border-radius: 10px 0 0 10px;
+}
+
+#st-chapter-toc-bookmark.edge-left {
+    width: 28px;
+    height: 44px;
+    border-left: none;
+    border-radius: 0 10px 10px 0;
+}
+
+#st-chapter-toc-bookmark.edge-top {
+    width: 46px;
+    height: 26px;
+    border-top: none;
+    border-radius: 0 0 10px 10px;
+}
+
+#st-chapter-toc-bookmark.edge-bottom {
+    width: 46px;
+    height: 26px;
+    border-bottom: none;
+    border-radius: 10px 10px 0 0;
+}
+
+#st-chapter-toc-bookmark.is-dragging {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    opacity: 0.96;
+    cursor: grabbing;
+    transition: none;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.34);
+}
+
+/* 入口 3：输入框上方快捷栏按钮（与原生 #qr--bar 及其他快捷栏无缝共存） */
+#st-chapter-toc-qr-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 2px 4px;
+    box-sizing: border-box;
+    width: 100%;
+}
+
+#st-chapter-toc-qr-group {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+}
+
+#st-chapter-toc-qr-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    width: auto;
+    min-width: 0;
+    min-height: 0;
+    margin: 0;
+    padding: 2px 8px;
+    font-size: 0.82em;
+    line-height: 1.35;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+#st-chapter-toc-qr-btn.is-open {
+    color: var(--SmartThemeQuoteColor, rgb(225, 138, 36));
+    border-color: var(--SmartThemeQuoteColor, rgb(225, 138, 36));
+}
+
 #st-chapter-toc-panel {
     /* 默认对齐酒馆 .drawer-content（预设栏 / 角色栏）表面变量，运行时再镜像对应面板的实际背景样式 */
     --st-ctoc-bg: var(--SmartThemeBlurTintColor, var(--SmartThemeChatTintColor, rgba(23, 23, 23, 0.94)));
@@ -29,36 +144,30 @@ body.st-ctoc-replace-right #right-nav-panel {
     --st-ctoc-blur: var(--SmartThemeBlurStrength, 8px);
     --st-ctoc-mark-bg: Highlight;
     --st-ctoc-mark-fg: HighlightText;
+    --st-ctoc-control: 28px;
+    --st-ctoc-view-height: 100vh;
+    --st-ctoc-view-top: 0px;
+    --st-ctoc-float-max: calc(var(--st-ctoc-view-height) - 12px);
 
-    /* 对话气泡变量（默认对齐酒馆原生用户/角色消息底色，运行时镜像 #chat 实际气泡样式） */
+    /* 对话气泡变量（默认对齐酒馆原生用户/角色消息底色，运行时镜像 #chat 实际气泡样式）
+       bg-image / bg-size / bg-position / bg-repeat / bg-origin / bg-clip / backdrop / shadow 未定义时
+       会因 var() 无效自动回落到属性初始值（none / auto / 0% 0% / repeat 等），无需显式声明默认值 */
     --st-ctoc-user-bg-color: var(--SmartThemeUserMesBlurTintColor, rgba(128, 128, 128, 0.08));
-    --st-ctoc-user-bg-image: none;
-    --st-ctoc-user-bg-size: auto;
-    --st-ctoc-user-bg-position: 0% 0%;
-    --st-ctoc-user-bg-repeat: repeat;
-    --st-ctoc-user-bg-origin: padding-box;
-    --st-ctoc-user-bg-clip: border-box;
-    --st-ctoc-user-backdrop: none;
-    --st-ctoc-user-shadow: none;
     --st-ctoc-user-border: transparent;
     --st-ctoc-user-fg: var(--st-ctoc-fg);
 
     --st-ctoc-bot-bg-color: var(--SmartThemeBotMesBlurTintColor, rgba(128, 128, 128, 0.06));
-    --st-ctoc-bot-bg-image: none;
-    --st-ctoc-bot-bg-size: auto;
-    --st-ctoc-bot-bg-position: 0% 0%;
-    --st-ctoc-bot-bg-repeat: repeat;
-    --st-ctoc-bot-bg-origin: padding-box;
-    --st-ctoc-bot-bg-clip: border-box;
-    --st-ctoc-bot-backdrop: none;
-    --st-ctoc-bot-shadow: none;
     --st-ctoc-bot-border: transparent;
     --st-ctoc-bot-fg: var(--st-ctoc-fg);
 
     position: fixed;
+    container-type: inline-size;
     display: none;
     flex-direction: column;
     box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    text-align: left;
     background-color: var(--st-ctoc-bg);
     color: var(--st-ctoc-fg);
     border: none;
@@ -66,7 +175,8 @@ body.st-ctoc-replace-right #right-nav-panel {
     box-shadow: none;
     backdrop-filter: blur(var(--st-ctoc-blur));
     -webkit-backdrop-filter: blur(var(--st-ctoc-blur));
-    overflow: hidden;
+    overflow: hidden auto;
+    overscroll-behavior: contain;
     font-size: calc(var(--mainFontSize, 15px) * 0.92);
     line-height: 1.4;
 }
@@ -78,10 +188,8 @@ body.st-ctoc-replace-right #right-nav-panel {
 /* 左右停靠替换模式：与中间正文栏无缝衔接，无阴影、无细线、无圆角间隔 */
 #st-chapter-toc-panel.st-ctoc-mode-left,
 #st-chapter-toc-panel.st-ctoc-mode-right {
-    top: 0;
-    bottom: 0;
-    height: 100vh;
-    height: 100dvh;
+    top: var(--st-ctoc-view-top);
+    height: var(--st-ctoc-view-height);
     width: calc((100vw - var(--sheldWidth, 50vw)) / 2);
     width: calc((100dvw - var(--sheldWidth, 50vw)) / 2);
     min-width: 240px;
@@ -103,10 +211,10 @@ body.st-ctoc-replace-right #right-nav-panel {
 #st-chapter-toc-panel.st-ctoc-mode-float {
     width: 340px;
     height: 520px;
-    min-width: 240px;
-    min-height: 220px;
+    min-width: min(240px, 100vw - 12px);
+    min-height: min(220px, var(--st-ctoc-float-max));
     max-width: calc(100vw - 12px);
-    max-height: calc(100dvh - 12px);
+    max-height: var(--st-ctoc-float-max);
     border: 1px solid var(--st-ctoc-border);
     border-radius: 10px;
     box-shadow: 0 8px 28px rgba(0, 0, 0, 0.32);
@@ -119,8 +227,8 @@ body.st-ctoc-replace-right #right-nav-panel {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 6px;
-    padding: 8px 10px;
+    gap: 4px;
+    padding: 7px 6px;
     flex-shrink: 0;
     user-select: none;
     -webkit-user-select: none;
@@ -139,7 +247,7 @@ body.st-ctoc-replace-right #right-nav-panel {
 .st-ctoc-title-wrap {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 4px;
     min-width: 0;
     flex: 1;
 }
@@ -154,30 +262,55 @@ body.st-ctoc-replace-right #right-nav-panel {
 .st-ctoc-actions {
     display: flex;
     align-items: center;
-    gap: 3px;
+    gap: 2px;
     flex-shrink: 0;
 }
 
-/* 共享图标/筛选按钮基础样式 */
+/* 共享图标/筛选/开关按钮基础样式 */
 .st-ctoc-btn,
-.st-ctoc-filter-btn {
+.st-ctoc-filter-btn,
+.st-ctoc-footer-toggle {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     box-sizing: border-box;
-    width: 26px;
-    height: 26px;
+    width: var(--st-ctoc-control);
+    height: var(--st-ctoc-control);
+    min-width: 0;
+    min-height: 0;
+    margin: 0;
     padding: 0;
+    line-height: 1;
+    text-transform: none;
     border-radius: 6px;
     border: 1px solid transparent;
     background: transparent;
     color: var(--st-ctoc-fg);
-    opacity: 0.66;
+    opacity: 0.8;
     cursor: pointer;
     font: inherit;
     font-size: 0.9em;
     flex-shrink: 0;
     transition: opacity 120ms ease, background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.st-ctoc-actions .st-ctoc-btn {
+    width: 24px;
+    width: clamp(24px, (100cqi - 64px) / 7, var(--st-ctoc-control));
+    font-size: 0.94em;
+}
+
+/* 以面板实际宽度为准，窄侧栏和缩小后的浮窗保留书本图标及拖动区域。 */
+@container (max-width: 315px) {
+    .st-ctoc-title-text { display: none; }
+}
+
+#st-chapter-toc-panel :is(button, input, select):focus-visible,
+#st-chapter-toc-icon:focus-visible,
+#st-chapter-toc-bookmark:focus-visible,
+#st-chapter-toc-qr-btn:focus-visible {
+    outline: 2px solid var(--st-ctoc-accent, var(--SmartThemeQuoteColor, currentColor));
+    outline-offset: -2px;
 }
 
 .st-ctoc-filter-btn {
@@ -187,13 +320,15 @@ body.st-ctoc-replace-right #right-nav-panel {
 }
 
 .st-ctoc-btn:hover,
-.st-ctoc-filter-btn:hover {
+.st-ctoc-filter-btn:hover,
+.st-ctoc-footer-toggle:hover {
     opacity: 1;
     background: rgba(128, 128, 128, 0.13);
 }
 
 .st-ctoc-btn.is-active,
-.st-ctoc-filter-btn.is-active {
+.st-ctoc-filter-btn.is-active,
+.st-ctoc-footer-toggle.is-active {
     opacity: 1;
     color: var(--st-ctoc-accent);
     border-color: var(--st-ctoc-accent);
@@ -203,7 +338,7 @@ body.st-ctoc-replace-right #right-nav-panel {
 .st-ctoc-sep {
     width: 1px;
     height: 14px;
-    margin: 0 2px;
+    margin: 0 1px;
     background: currentColor;
     opacity: 0.2;
 }
@@ -229,7 +364,7 @@ body.st-ctoc-replace-right #right-nav-panel {
     margin: 0 !important;
     padding: 3px 8px !important;
     font-size: 0.86em !important;
-    height: 26px;
+    height: var(--st-ctoc-control);
     border-radius: 6px;
     border: 1px solid var(--st-ctoc-border);
     background: rgba(128, 128, 128, 0.1);
@@ -244,9 +379,10 @@ body.st-ctoc-replace-right #right-nav-panel {
 /* 目录列表：不覆写 scrollbar-width，完全继承正文/全局滚动条美化样式 */
 .st-ctoc-list {
     flex: 1;
-    min-height: 0;
+    min-height: 60px;
     overflow-y: auto;
     overflow-x: hidden;
+    overscroll-behavior: contain;
     padding: 4px 8px 10px;
     display: flex;
     flex-direction: column;
@@ -272,8 +408,14 @@ body.st-ctoc-replace-right #right-nav-panel {
     align-items: stretch;
     flex-shrink: 0;
     width: 100%;
+    min-width: 0;
+    min-height: 0;
+    margin: 0;
     box-sizing: border-box;
+    contain: layout style;
     font: inherit;
+    text-transform: none;
+    letter-spacing: normal;
     gap: 4px;
     padding: 7px 9px;
     border-radius: 8px;
@@ -404,6 +546,42 @@ body.st-ctoc-replace-right #right-nav-panel {
     opacity: 0.92;
 }
 
+/* 开启「结尾」预览时，上方开头/引用最多占 2 行，第 3 行留给该层末段开头 */
+.st-ctoc-item-detail.has-tail {
+    -webkit-line-clamp: 2;
+}
+
+/* 同一楼层多处搜索命中（至多 3 处 / 3 行），每处独占一行 */
+.st-ctoc-item-detail.is-multi-snippet {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    white-space: normal;
+    -webkit-line-clamp: unset;
+}
+
+.st-ctoc-snippet-line {
+    display: block;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* 楼层末尾最后一自然段开头预览（单行显示，超出不显示） */
+.st-ctoc-item-tail {
+    display: block;
+    font-size: 0.82em;
+    line-height: 1.38;
+    color: inherit;
+    opacity: 0.72;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding-top: 2px;
+    border-top: 1px dashed rgba(128, 128, 128, 0.22);
+    border-top-color: color-mix(in srgb, currentColor 18%, transparent);
+}
+
 /* 搜索高亮：复用正文 ::selection 选中配色 */
 .st-ctoc-mark {
     background-color: var(--st-ctoc-mark-bg);
@@ -417,6 +595,59 @@ body.st-ctoc-replace-right #right-nav-panel {
     text-align: center;
     color: var(--st-ctoc-muted);
     font-size: 0.9em;
+}
+
+/* 超过 2100 条时才显示的紧凑翻页栏（每页 700 条） */
+.st-ctoc-pager {
+    display: none;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 4px 10px 2px;
+    flex-shrink: 0;
+}
+
+.st-ctoc-pager.is-visible {
+    display: flex;
+}
+
+.st-ctoc-pager .st-ctoc-btn {
+    border-color: var(--st-ctoc-border);
+}
+
+.st-ctoc-pager .st-ctoc-btn:disabled {
+    opacity: 0.28;
+    cursor: default;
+    pointer-events: none;
+}
+
+.st-ctoc-page-select {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    max-width: 220px;
+    height: var(--st-ctoc-control);
+    padding: 0 6px;
+    margin: 0;
+    line-height: 1.2;
+    border-radius: 5px;
+    border: 1px solid var(--st-ctoc-border);
+    background-color: rgba(128, 128, 128, 0.1);
+    color: var(--st-ctoc-fg);
+    font: inherit;
+    font-size: 0.78em;
+    text-align: center;
+    cursor: pointer;
+    outline: none;
+}
+
+.st-ctoc-page-select:focus {
+    border-color: var(--st-ctoc-accent);
+}
+
+.st-ctoc-page-select option {
+    background-color: var(--st-ctoc-bg);
+    color: var(--st-ctoc-fg);
 }
 
 /* 底部状态栏 */
@@ -439,11 +670,34 @@ body.st-ctoc-replace-right #right-nav-panel {
     display: flex;
     align-items: center;
     gap: 2px;
+    flex-shrink: 0;
 }
 
 .st-ctoc-footer-actions .st-ctoc-btn {
-    width: 24px;
-    height: 22px;
+    font-size: 1.15em;
+}
+
+.st-ctoc-status {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: 0.5em;
+    min-width: 0;
+    font-variant-numeric: tabular-nums;
+}
+
+.st-ctoc-status > span {
+    white-space: nowrap;
+}
+
+.st-ctoc-footer-toggle {
+    width: auto;
+    padding: 0 6px;
+    margin-left: 2px;
+    border-radius: 5px;
+    border-color: var(--st-ctoc-border);
+    font-size: 1em;
+    font-weight: 600;
+    opacity: 0.76;
 }
 
 /* 跳转遮罩层：使用当前正文背景色做轻柔淡入淡出，避免直接修改 #chat opacity 引起 backdrop-filter 闪跳 */
@@ -456,14 +710,14 @@ body.st-ctoc-replace-right #right-nav-panel {
     background-color: var(--SmartThemeChatTintColor, var(--SmartThemeBlurTintColor, rgb(23, 23, 23)));
 }
 
-/* 跳转后的轻量柔和提示：无生硬描边，随主题背景与强调色自适应淡入淡出 */
+/* 跳转后的轻量柔和提示：保留楼层原有底色防闪透，随主题强调色自适应淡入淡出 */
 @keyframes st-ctoc-flash-pulse {
     0%, 100% {
-        background-color: rgba(128, 128, 128, 0);
+        background-color: var(--st-ctoc-flash-base, rgba(128, 128, 128, 0));
     }
     22% {
-        background-color: rgba(128, 128, 128, 0.08);
-        background-color: color-mix(in srgb, var(--SmartThemeQuoteColor, var(--SmartThemeBodyColor, rgb(128, 128, 128))) 10%, transparent);
+        background-color: rgba(128, 128, 128, 0.1);
+        background-color: color-mix(in srgb, var(--SmartThemeQuoteColor, var(--SmartThemeBodyColor, rgb(128, 128, 128))) 12%, var(--st-ctoc-flash-base, transparent));
     }
 }
 
@@ -471,24 +725,55 @@ body.st-ctoc-replace-right #right-nav-panel {
     animation: st-ctoc-flash-pulse 1.15s ease-out 1;
 }
 
+/* 触屏放大点击区，保留入口、停靠、刷新与关闭的单击操作。 */
+@media (pointer: coarse), screen and (max-width: 1000px) {
+    #st-chapter-toc-panel { --st-ctoc-control: 38px; }
+    .st-ctoc-actions .st-ctoc-btn { font-size: 1.08em; }
+    .st-ctoc-filter-btn { font-size: 0.95em; }
+    .st-ctoc-search { font-size: 16px !important; }
+    .st-ctoc-footer { font-size: 0.86em; }
+    #st-chapter-toc-qr-btn { min-height: 32px; }
+
+    @container (max-width: 359px) {
+        .st-ctoc-title-text { display: none; }
+    }
+    @container (min-width: 360px) {
+        .st-ctoc-actions .st-ctoc-btn { width: min((100cqi - 120px) / 7, var(--st-ctoc-control)); }
+    }
+    @container (max-width: 280px) {
+        .st-ctoc-footer-actions .st-ctoc-btn,
+        .st-ctoc-filter-btn { width: 32px; }
+        .st-ctoc-footer { padding-inline: 6px; }
+    }
+}
+
 /* 移动端/窄屏适配：对齐 SillyTavern mobile-styles.css */
 @media screen and (max-width: 1000px) {
     #st-chapter-toc-panel.st-ctoc-mode-left,
     #st-chapter-toc-panel.st-ctoc-mode-right {
-        top: var(--topBarBlockSize, 45px);
+        top: calc(var(--st-ctoc-view-top) + var(--topBarBlockSize, 45px));
         left: 0;
         right: 0;
-        bottom: 0;
         width: 100vw;
         width: 100dvw;
-        max-width: 100dvw;
-        height: calc(100vh - var(--topBarBlockSize, 45px));
-        height: calc(100dvh - var(--topBarBlockSize, 45px));
+        min-width: 0;
+        max-width: 100vw;
+        height: calc(var(--st-ctoc-view-height) - var(--topBarBlockSize, 45px));
+        padding: 0 env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
         z-index: 3004;
     }
 
     #st-chapter-toc-panel.st-ctoc-mode-float {
-        max-width: calc(100dvw - 8px);
-        max-height: calc(100dvh - var(--topBarBlockSize, 45px) - 8px);
+        --st-ctoc-float-max: calc(var(--st-ctoc-view-height) - var(--topBarBlockSize, 45px) - 8px);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #st-chapter-toc-panel button,
+    #st-chapter-toc-bookmark { transition: none; }
+    .mes.st-ctoc-flash {
+        animation: none;
+        outline: 1px solid var(--SmartThemeQuoteColor, currentColor);
+        outline-offset: -1px;
     }
 }
