@@ -1,0 +1,431 @@
+/* 章节目录 (Chapter TOC) - 轻量作用域样式，复用 SillyTavern 主题变量 */
+
+/* 替换左侧/右侧原生栏时仅隐藏视觉与点击，不改写酒馆自身的 openDrawer/pinnedOpen 状态 */
+body.st-ctoc-replace-left #left-nav-panel {
+    visibility: hidden !important;
+    pointer-events: none !important;
+}
+
+body.st-ctoc-replace-right #right-nav-panel {
+    visibility: hidden !important;
+    pointer-events: none !important;
+}
+
+#st-chapter-toc-drawer .st-ctoc-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+#st-chapter-toc-panel {
+    --st-ctoc-bg: var(--SmartThemeBlurTintColor, rgba(23, 23, 23, 0.94));
+    --st-ctoc-fg: var(--SmartThemeBodyColor, rgb(220, 220, 210));
+    --st-ctoc-muted: var(--SmartThemeEmColor, rgb(145, 145, 145));
+    --st-ctoc-accent: var(--SmartThemeQuoteColor, rgb(225, 138, 36));
+    --st-ctoc-border: var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14));
+    --st-ctoc-blur: var(--SmartThemeBlurStrength, 8px);
+
+    position: fixed;
+    display: none;
+    flex-direction: column;
+    box-sizing: border-box;
+    background-color: var(--st-ctoc-bg);
+    color: var(--st-ctoc-fg);
+    border: 1px solid var(--st-ctoc-border);
+    backdrop-filter: blur(var(--st-ctoc-blur));
+    -webkit-backdrop-filter: blur(var(--st-ctoc-blur));
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.38);
+    overflow: hidden;
+    font-size: calc(var(--mainFontSize, 15px) * 0.92);
+    line-height: 1.4;
+}
+
+#st-chapter-toc-panel.st-ctoc-open {
+    display: flex;
+}
+
+/* 左侧栏替换模式：对齐 .fillLeft */
+#st-chapter-toc-panel.st-ctoc-mode-left {
+    top: 0;
+    left: 0;
+    right: auto;
+    bottom: 0;
+    height: 100vh;
+    height: 100dvh;
+    width: calc((100vw - var(--sheldWidth, 50vw) - 2px) / 2);
+    width: calc((100dvw - var(--sheldWidth, 50vw) - 2px) / 2);
+    min-width: 240px;
+    max-width: 50vw;
+    border-radius: 0 10px 10px 0;
+    z-index: 3002;
+}
+
+/* 右侧栏替换模式：对齐 .fillRight */
+#st-chapter-toc-panel.st-ctoc-mode-right {
+    top: 0;
+    right: 0;
+    left: auto;
+    bottom: 0;
+    height: 100vh;
+    height: 100dvh;
+    width: calc((100vw - var(--sheldWidth, 50vw) - 2px) / 2);
+    width: calc((100dvw - var(--sheldWidth, 50vw) - 2px) / 2);
+    min-width: 240px;
+    max-width: 50vw;
+    border-radius: 10px 0 0 10px;
+    z-index: 3002;
+}
+
+/* 悬浮可拖拽模式 */
+#st-chapter-toc-panel.st-ctoc-mode-float {
+    width: 340px;
+    height: 520px;
+    min-width: 240px;
+    min-height: 220px;
+    max-width: calc(100vw - 12px);
+    max-height: calc(100dvh - 12px);
+    border-radius: 10px;
+    resize: both;
+    z-index: 3020;
+}
+
+/* 顶栏 */
+.st-ctoc-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--st-ctoc-border);
+    flex-shrink: 0;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+#st-chapter-toc-panel.st-ctoc-mode-float .st-ctoc-header {
+    cursor: grab;
+    touch-action: none;
+}
+
+#st-chapter-toc-panel.st-ctoc-mode-float.st-ctoc-dragging .st-ctoc-header {
+    cursor: grabbing;
+}
+
+.st-ctoc-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+}
+
+.st-ctoc-title-text {
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.st-ctoc-actions {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    flex-shrink: 0;
+}
+
+.st-ctoc-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--st-ctoc-fg);
+    opacity: 0.65;
+    cursor: pointer;
+    font: inherit;
+    font-size: 0.9em;
+    transition: opacity 120ms ease, background-color 120ms ease, border-color 120ms ease;
+}
+
+.st-ctoc-btn:hover {
+    opacity: 1;
+    background: rgba(255, 255, 255, 0.08);
+}
+
+.st-ctoc-btn.is-active {
+    opacity: 1;
+    color: var(--st-ctoc-accent);
+    border-color: var(--st-ctoc-accent);
+    background: rgba(255, 255, 255, 0.06);
+}
+
+.st-ctoc-sep {
+    width: 1px;
+    height: 16px;
+    margin: 0 2px;
+    background: var(--st-ctoc-border);
+    opacity: 0.7;
+}
+
+/* 搜索与筛选栏 */
+.st-ctoc-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--st-ctoc-border);
+    flex-shrink: 0;
+}
+
+.st-ctoc-search {
+    flex: 1;
+    min-width: 0;
+    margin: 0 !important;
+    padding: 4px 8px !important;
+    font-size: 0.88em !important;
+    height: 28px;
+    border-radius: 6px;
+    border: 1px solid var(--st-ctoc-border);
+    background: rgba(0, 0, 0, 0.22);
+    color: var(--st-ctoc-fg);
+    outline: none;
+}
+
+.st-ctoc-search:focus {
+    border-color: var(--st-ctoc-accent);
+}
+
+.st-ctoc-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 28px;
+    padding: 0 8px;
+    border-radius: 6px;
+    border: 1px solid var(--st-ctoc-border);
+    background: transparent;
+    color: var(--st-ctoc-fg);
+    opacity: 0.72;
+    cursor: pointer;
+    white-space: nowrap;
+    font-size: 0.82em;
+    flex-shrink: 0;
+}
+
+.st-ctoc-pill:hover {
+    opacity: 1;
+}
+
+.st-ctoc-pill.is-active {
+    opacity: 1;
+    color: var(--st-ctoc-accent);
+    border-color: var(--st-ctoc-accent);
+    background: rgba(255, 255, 255, 0.06);
+}
+
+/* 目录列表 */
+.st-ctoc-list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 6px 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    scrollbar-width: thin;
+}
+
+.st-ctoc-item {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    flex-shrink: 0;
+    width: 100%;
+    box-sizing: border-box;
+    font: inherit;
+    gap: 4px;
+    padding: 7px 9px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    background: rgba(255, 255, 255, 0.03);
+    cursor: pointer;
+    text-align: left;
+    transition: background-color 120ms ease, border-color 120ms ease;
+    color: var(--st-ctoc-fg);
+}
+
+.st-ctoc-item:hover {
+    background: rgba(255, 255, 255, 0.08);
+    border-color: var(--st-ctoc-border);
+}
+
+.st-ctoc-item.is-active {
+    background: rgba(255, 255, 255, 0.09);
+    border-color: var(--st-ctoc-accent);
+}
+
+.st-ctoc-item.is-heading {
+    background: rgba(255, 255, 255, 0.055);
+}
+
+.st-ctoc-item.is-hidden-mes {
+    opacity: 0.58;
+}
+
+/* 轻微标题层级缩进，贴合小说目录观感 */
+.st-ctoc-item[data-level="3"] {
+    padding-left: 15px;
+}
+
+.st-ctoc-item[data-level="4"],
+.st-ctoc-item[data-level="5"],
+.st-ctoc-item[data-level="6"] {
+    padding-left: 21px;
+}
+
+.st-ctoc-item-head {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+}
+
+.st-ctoc-floor {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.78em;
+    opacity: 0.75;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(0, 0, 0, 0.28);
+    flex-shrink: 0;
+}
+
+.st-ctoc-item.is-user .st-ctoc-floor {
+    color: var(--SmartThemeUnderlineColor, rgb(188, 231, 207));
+}
+
+.st-ctoc-item.is-assistant.is-heading .st-ctoc-floor {
+    color: var(--st-ctoc-accent);
+}
+
+.st-ctoc-item-title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+}
+
+.st-ctoc-item.is-heading .st-ctoc-item-title {
+    font-weight: 600;
+}
+
+.st-ctoc-badge {
+    font-size: 0.72em;
+    padding: 0 4px;
+    border-radius: 4px;
+    border: 1px solid var(--st-ctoc-border);
+    color: var(--st-ctoc-muted);
+    flex-shrink: 0;
+}
+
+.st-ctoc-item-detail {
+    font-size: 0.84em;
+    color: var(--st-ctoc-muted);
+    line-height: 1.42;
+    word-break: break-word;
+    white-space: pre-line;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+.st-ctoc-item-detail.is-quote {
+    padding-left: 8px;
+    border-left: 2px solid var(--st-ctoc-accent);
+    color: var(--st-ctoc-fg);
+    opacity: 0.86;
+}
+
+.st-ctoc-empty {
+    padding: 28px 12px;
+    text-align: center;
+    color: var(--st-ctoc-muted);
+    font-size: 0.9em;
+}
+
+/* 底部状态栏 */
+.st-ctoc-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 5px 10px;
+    border-top: 1px solid var(--st-ctoc-border);
+    font-size: 0.78em;
+    color: var(--st-ctoc-muted);
+    flex-shrink: 0;
+}
+
+.st-ctoc-footer-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+}
+
+.st-ctoc-footer-actions .st-ctoc-btn {
+    width: 24px;
+    height: 22px;
+}
+
+/* 跳转后的临时高亮脉冲 */
+@keyframes st-ctoc-flash-pulse {
+    0% {
+        box-shadow: inset 0 0 0 2px var(--SmartThemeQuoteColor, rgb(225, 138, 36));
+        outline: 2px solid var(--SmartThemeQuoteColor, rgb(225, 138, 36));
+        outline-offset: -2px;
+        background-color: rgba(225, 138, 36, 0.16);
+    }
+    100% {
+        box-shadow: inset 0 0 0 0 transparent;
+        outline: 2px solid transparent;
+        outline-offset: -2px;
+    }
+}
+
+.mes.st-ctoc-flash {
+    animation: st-ctoc-flash-pulse 1.6s ease-out 1;
+}
+
+/* 移动端/窄屏适配：对齐 SillyTavern mobile-styles.css */
+@media screen and (max-width: 1000px) {
+    #st-chapter-toc-panel.st-ctoc-mode-left,
+    #st-chapter-toc-panel.st-ctoc-mode-right {
+        top: var(--topBarBlockSize, 45px);
+        left: 0;
+        right: 0;
+        bottom: 0;
+        width: 100vw;
+        width: 100dvw;
+        max-width: 100dvw;
+        height: calc(100vh - var(--topBarBlockSize, 45px));
+        height: calc(100dvh - var(--topBarBlockSize, 45px));
+        border-radius: 0 0 14px 14px;
+        border-left: none;
+        border-right: none;
+        z-index: 3004;
+    }
+
+    #st-chapter-toc-panel.st-ctoc-mode-float {
+        max-width: calc(100dvw - 8px);
+        max-height: calc(100dvh - var(--topBarBlockSize, 45px) - 8px);
+    }
+}
