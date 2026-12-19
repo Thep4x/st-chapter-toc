@@ -33,12 +33,27 @@
         }
     }
 
+    const FLOAT_STYLE_KEYS = ['width', 'height', 'left', 'top', 'right', 'bottom'];
+    const BG_PROPS = [
+        ['backgroundSize', 'bg-size'],
+        ['backgroundPosition', 'bg-position'],
+        ['backgroundRepeat', 'bg-repeat'],
+        ['backgroundOrigin', 'bg-origin'],
+        ['backgroundClip', 'bg-clip'],
+    ];
+    const BUBBLE_VAR_NAMES = [
+        'bg-color', 'bg-image', 'bg-size', 'bg-position', 'bg-repeat',
+        'bg-origin', 'bg-clip', 'backdrop', 'shadow', 'border', 'fg',
+    ];
+
     let disposed = false;
     let isOpen = false;
     let activeMesId = null;
     let refreshTimer = null;
     let searchTimer = null;
     let resizeSaveTimer = null;
+    let flashTimer = null;
+    let flashTarget = null;
     let scrollRaf = null;
     let mountObserver = null;
     let mountRetryTimer = null;
@@ -48,7 +63,7 @@
     let searchQuery = '';
     let jumpSeq = 0;
     let savedScrollBehavior = null;
-    let lastStats = { total: 0, chapters: 0, shown: 0 };
+    let cachedChapters = 0;
     let boundEvents = [];
     let domListeners = [];
     let currentEntries = [];
@@ -176,15 +191,31 @@
         return Boolean(color && color !== 'rgba(0, 0, 0, 0)' && color !== 'transparent');
     }
 
+    function readComputed(el) {
+        if (!el) return null;
+        try {
+            return hostWin.getComputedStyle(el) || null;
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function hasBgImage(cs) {
+        return Boolean(cs?.backgroundImage && cs.backgroundImage !== 'none');
+    }
+
+    function pickSurfaceBg(styles) {
+        for (const cs of styles) {
+            if (cs && (isVisibleColor(cs.backgroundColor) || hasBgImage(cs))) return cs;
+        }
+        return null;
+    }
+
     function clearMirroredSurfaceStyles() {
         if (!panelEl) return;
         panelEl.style.backgroundColor = '';
         panelEl.style.backgroundImage = '';
-        panelEl.style.backgroundSize = '';
-        panelEl.style.backgroundPosition = '';
-        panelEl.style.backgroundRepeat = '';
-        panelEl.style.backgroundOrigin = '';
-        panelEl.style.backgroundClip = '';
+        for (const [styleKey] of BG_PROPS) panelEl.style[styleKey] = '';
         panelEl.style.backdropFilter = '';
         panelEl.style.webkitBackdropFilter = '';
         panelEl.style.color = '';
@@ -203,53 +234,26 @@
             ? [leftPanel, rightPanel, openDrawer, chatEl, hostDoc.body]
             : [rightPanel, leftPanel, openDrawer, chatEl, hostDoc.body];
 
-        let matched = null;
-        for (const el of preferred) {
-            if (!el) continue;
-            try {
-                const cs = hostWin.getComputedStyle(el);
-                if (!cs) continue;
-                const hasBgColor = isVisibleColor(cs.backgroundColor);
-                const hasBgImage = Boolean(cs.backgroundImage && cs.backgroundImage !== 'none');
-                if (hasBgColor || hasBgImage) {
-                    matched = cs;
-                    break;
-                }
-            } catch (_) {
-                // 忽略单节点样式读取失败
-            }
-        }
-
+        const matched = pickSurfaceBg(preferred.map(readComputed));
         clearMirroredSurfaceStyles();
         if (!matched) return;
 
         if (isVisibleColor(matched.backgroundColor)) {
             panelEl.style.backgroundColor = matched.backgroundColor;
         }
-        if (matched.backgroundImage && matched.backgroundImage !== 'none') {
+        if (hasBgImage(matched)) {
             panelEl.style.backgroundImage = matched.backgroundImage;
-            if (matched.backgroundSize) panelEl.style.backgroundSize = matched.backgroundSize;
-            if (matched.backgroundPosition) panelEl.style.backgroundPosition = matched.backgroundPosition;
-            if (matched.backgroundRepeat) panelEl.style.backgroundRepeat = matched.backgroundRepeat;
-            if (matched.backgroundOrigin) panelEl.style.backgroundOrigin = matched.backgroundOrigin;
-            if (matched.backgroundClip) panelEl.style.backgroundClip = matched.backgroundClip;
+            for (const [styleKey] of BG_PROPS) {
+                if (matched[styleKey]) panelEl.style[styleKey] = matched[styleKey];
+            }
         }
-        if (matched.backdropFilter) {
-            panelEl.style.backdropFilter = matched.backdropFilter;
-        }
-        if (matched.webkitBackdropFilter) {
-            panelEl.style.webkitBackdropFilter = matched.webkitBackdropFilter;
-        }
+        if (matched.backdropFilter) panelEl.style.backdropFilter = matched.backdropFilter;
+        if (matched.webkitBackdropFilter) panelEl.style.webkitBackdropFilter = matched.webkitBackdropFilter;
         if (isVisibleColor(matched.color)) {
             panelEl.style.color = matched.color;
             panelEl.style.setProperty('--st-ctoc-fg', matched.color);
         }
     }
-
-    const BUBBLE_VAR_NAMES = [
-        'bg-color', 'bg-image', 'bg-size', 'bg-position', 'bg-repeat',
-        'bg-origin', 'bg-clip', 'backdrop', 'shadow', 'border', 'fg',
-    ];
 
     function clearBubbleVars(prefix) {
         if (!panelEl) return;
@@ -278,79 +282,46 @@
         clearBubbleVars(prefix);
         if (!panelEl || typeof hostWin.getComputedStyle !== 'function') return;
 
-        const selector = isUser
-            ? '#chat .mes[is_user="true"]:not(.smallSysMes)'
-            : '#chat .mes[is_user="false"]:not(.smallSysMes)';
-        const mesEl = hostDoc.querySelector(selector);
+        const mesEl = hostDoc.querySelector(`#chat .mes[is_user="${isUser}"]:not(.smallSysMes)`);
         if (!mesEl) return;
 
         const mesBlock = mesEl.querySelector?.('.mes_block') || null;
         const mesText = mesEl.querySelector?.('.mes_text') || null;
         const mesPara = mesText?.querySelector?.('p') || null;
-        const layers = [mesText, mesBlock, mesEl].filter(Boolean);
 
-        // 背景取最内层有实际底色或背景图/渐变的节点
-        let bgCs = null;
-        for (const el of layers) {
-            try {
-                const cs = hostWin.getComputedStyle(el);
-                if (!cs) continue;
-                const hasBgColor = isVisibleColor(cs.backgroundColor);
-                const hasBgImage = Boolean(cs.backgroundImage && cs.backgroundImage !== 'none');
-                if (hasBgColor || hasBgImage) {
-                    bgCs = cs;
-                    break;
-                }
-            } catch (_) {
-                // 忽略单节点读取失败
-            }
-        }
+        // 每个节点仅调用一次 getComputedStyle，避免重复计算
+        const layerStyles = [mesText, mesBlock, mesEl].filter(Boolean).map(readComputed).filter(Boolean);
+        const bgCs = pickSurfaceBg(layerStyles);
+
+        const setVar = (name, value) => panelEl.style.setProperty(`--st-ctoc-${prefix}-${name}`, value);
+        const setVarOnce = (name, value) => {
+            if (value && !panelEl.style.getPropertyValue(`--st-ctoc-${prefix}-${name}`)) setVar(name, value);
+        };
 
         if (bgCs) {
-            if (isVisibleColor(bgCs.backgroundColor)) {
-                panelEl.style.setProperty(`--st-ctoc-${prefix}-bg-color`, bgCs.backgroundColor);
-            }
-            if (bgCs.backgroundImage && bgCs.backgroundImage !== 'none') {
-                panelEl.style.setProperty(`--st-ctoc-${prefix}-bg-image`, bgCs.backgroundImage);
-                if (bgCs.backgroundSize) panelEl.style.setProperty(`--st-ctoc-${prefix}-bg-size`, bgCs.backgroundSize);
-                if (bgCs.backgroundPosition) panelEl.style.setProperty(`--st-ctoc-${prefix}-bg-position`, bgCs.backgroundPosition);
-                if (bgCs.backgroundRepeat) panelEl.style.setProperty(`--st-ctoc-${prefix}-bg-repeat`, bgCs.backgroundRepeat);
-                if (bgCs.backgroundOrigin) panelEl.style.setProperty(`--st-ctoc-${prefix}-bg-origin`, bgCs.backgroundOrigin);
-                if (bgCs.backgroundClip) panelEl.style.setProperty(`--st-ctoc-${prefix}-bg-clip`, bgCs.backgroundClip);
+            if (isVisibleColor(bgCs.backgroundColor)) setVar('bg-color', bgCs.backgroundColor);
+            if (hasBgImage(bgCs)) {
+                setVar('bg-image', bgCs.backgroundImage);
+                for (const [styleKey, varKey] of BG_PROPS) {
+                    if (bgCs[styleKey]) setVar(varKey, bgCs[styleKey]);
+                }
             }
         }
 
-        // 特殊效果（毛玻璃、阴影、边框色）跨层拾取首个非 none 值
-        for (const el of layers) {
-            try {
-                const cs = hostWin.getComputedStyle(el);
-                if (!cs) continue;
-                const backdrop = cs.backdropFilter || cs.webkitBackdropFilter;
-                if (backdrop && backdrop !== 'none' && !panelEl.style.getPropertyValue(`--st-ctoc-${prefix}-backdrop`)) {
-                    panelEl.style.setProperty(`--st-ctoc-${prefix}-backdrop`, backdrop);
-                }
-                if (cs.boxShadow && cs.boxShadow !== 'none' && !panelEl.style.getPropertyValue(`--st-ctoc-${prefix}-shadow`)) {
-                    panelEl.style.setProperty(`--st-ctoc-${prefix}-shadow`, cs.boxShadow);
-                }
-                const borderColor = pickBorderColor(cs);
-                if (borderColor && !panelEl.style.getPropertyValue(`--st-ctoc-${prefix}-border`)) {
-                    panelEl.style.setProperty(`--st-ctoc-${prefix}-border`, borderColor);
-                }
-            } catch (_) {
-                // 忽略单节点读取失败
-            }
+        for (const cs of layerStyles) {
+            const backdrop = cs.backdropFilter || cs.webkitBackdropFilter;
+            if (backdrop && backdrop !== 'none') setVarOnce('backdrop', backdrop);
+            if (cs.boxShadow && cs.boxShadow !== 'none') setVarOnce('shadow', cs.boxShadow);
+            const borderColor = pickBorderColor(cs);
+            if (borderColor) setVarOnce('border', borderColor);
         }
 
-        // 字体颜色优先取正文段落 p，再依次回退 .mes_text / .mes_block / .mes
-        for (const el of [mesPara, mesText, mesBlock, mesEl].filter(Boolean)) {
-            try {
-                const fg = hostWin.getComputedStyle(el)?.color;
-                if (isVisibleColor(fg)) {
-                    panelEl.style.setProperty(`--st-ctoc-${prefix}-fg`, fg);
-                    break;
-                }
-            } catch (_) {
-                // 忽略单节点读取失败
+        // 字体颜色优先取正文段落 p，再复用已缓存的 .mes_text / .mes_block / .mes 样式
+        const fgStyles = mesPara ? [readComputed(mesPara), ...layerStyles] : layerStyles;
+        for (const cs of fgStyles) {
+            if (isVisibleColor(cs?.color)) {
+                setVar('fg', cs.color);
+                break;
             }
         }
     }
@@ -370,12 +341,10 @@
 
         try {
             const sel = hostWin.getComputedStyle(probe, '::selection');
-            const bg = sel?.backgroundColor;
-            const fg = sel?.color;
-            if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') {
-                panelEl.style.setProperty('--st-ctoc-mark-bg', bg);
-                if (fg && fg !== 'rgba(0, 0, 0, 0)' && fg !== 'transparent') {
-                    panelEl.style.setProperty('--st-ctoc-mark-fg', fg);
+            if (isVisibleColor(sel?.backgroundColor)) {
+                panelEl.style.setProperty('--st-ctoc-mark-bg', sel.backgroundColor);
+                if (isVisibleColor(sel?.color)) {
+                    panelEl.style.setProperty('--st-ctoc-mark-fg', sel.color);
                 }
             } else {
                 panelEl.style.removeProperty('--st-ctoc-mark-bg');
@@ -524,12 +493,17 @@
         return null;
     }
 
+    function hasMessageMedia(msg) {
+        return Boolean(msg?.extra?.image || (Array.isArray(msg?.extra?.media) && msg.extra.media.length > 0));
+    }
+
     function parseFloorEntry(message, index) {
         const msg = message || {};
         const isUser = Boolean(msg.is_user);
         const isSystem = Boolean(msg.is_system);
         const sender = String(msg.name || (isUser ? '我' : '角色'));
         const rawMes = String(msg.mes ?? '');
+        const hasMedia = hasMessageMedia(msg);
         const { text: stripped, pendingThink } = stripNonVisibleBlocks(rawMes);
 
         let hasHeading = false;
@@ -592,7 +566,6 @@
         }
 
         if (!detail) {
-            const hasMedia = Boolean(msg.extra?.image || (Array.isArray(msg.extra?.media) && msg.extra.media.length > 0));
             detail = hasMedia ? '[图片/媒体]' : '（无文字内容）';
         }
 
@@ -600,6 +573,7 @@
             index,
             isUser,
             isSystem,
+            hasMedia,
             sender,
             senderLower: sender.toLowerCase(),
             rawMes,
@@ -660,15 +634,19 @@
 
     // ─── UI 构建 ──────────────────────────────────────────────────────────────
 
-    function makeIconButton(iconClass, title, onClick) {
+    function makeButton({ className, iconClass, label, title, onClick }) {
         const btn = hostDoc.createElement('button');
         btn.type = 'button';
-        btn.className = 'st-ctoc-btn';
+        btn.className = className;
         btn.title = title;
         btn.setAttribute('aria-label', title);
-        const icon = hostDoc.createElement('i');
-        icon.className = iconClass;
-        btn.appendChild(icon);
+        if (iconClass) {
+            const icon = hostDoc.createElement('i');
+            icon.className = iconClass;
+            btn.appendChild(icon);
+        } else {
+            btn.textContent = label;
+        }
         addDomListener(btn, 'click', (e) => {
             e.stopPropagation();
             onClick(e);
@@ -676,19 +654,11 @@
         return btn;
     }
 
-    function makeFilterButton(label, title, onClick) {
-        const btn = hostDoc.createElement('button');
-        btn.type = 'button';
-        btn.className = 'st-ctoc-filter-btn';
-        btn.textContent = label;
-        btn.title = title;
-        btn.setAttribute('aria-label', title);
-        addDomListener(btn, 'click', (e) => {
-            e.stopPropagation();
-            onClick(e);
-        });
-        return btn;
-    }
+    const makeIconButton = (iconClass, title, onClick) =>
+        makeButton({ className: 'st-ctoc-btn', iconClass, title, onClick });
+
+    const makeFilterButton = (label, title, onClick) =>
+        makeButton({ className: 'st-ctoc-filter-btn', label, title, onClick });
 
     function syncFilterButtonsUI() {
         userFilterBtn?.classList.toggle('is-active', prefs.roleFilter === 'user');
@@ -866,24 +836,16 @@
 
         // 若用户在替换模式下主动点击原左侧/右侧图标，关闭目录面板；若原生栏本已打开则拦截本次点击以避免误关
         addDomListener(hostDoc, 'click', (e) => {
-            if (!isOpen) return;
-            const target = e.target;
-            if (!target?.closest) return;
-            if (prefs.mode === 'left' && target.closest('#leftNavDrawerIcon')) {
-                const nativePanel = hostDoc.getElementById('left-nav-panel');
-                if (nativePanel?.classList?.contains('openDrawer')) {
-                    e.stopPropagation();
-                    e.preventDefault();
-                }
-                setOpen(false);
-            } else if (prefs.mode === 'right' && target.closest('#rightNavDrawerIcon')) {
-                const nativePanel = hostDoc.getElementById('right-nav-panel');
-                if (nativePanel?.classList?.contains('openDrawer')) {
-                    e.stopPropagation();
-                    e.preventDefault();
-                }
-                setOpen(false);
+            if (!isOpen || prefs.mode === 'float' || !e.target?.closest) return;
+            const isLeft = prefs.mode === 'left';
+            const iconSelector = isLeft ? '#leftNavDrawerIcon' : '#rightNavDrawerIcon';
+            if (!e.target.closest(iconSelector)) return;
+            const nativePanel = hostDoc.getElementById(isLeft ? 'left-nav-panel' : 'right-nav-panel');
+            if (nativePanel?.classList?.contains('openDrawer')) {
+                e.stopPropagation();
+                e.preventDefault();
             }
+            setOpen(false);
         }, true);
 
         addDomListener(hostWin, 'resize', () => {
@@ -897,15 +859,12 @@
             }
         });
 
-        // 挂载到酒馆 DOM
+        // 挂载到酒馆 DOM；气泡与选中配色同步推迟到首次打开时执行
         const holder = hostDoc.getElementById('top-settings-holder') || hostDoc.getElementById('top-bar');
         holder.appendChild(drawerEl);
         hostDoc.body.appendChild(panelEl);
 
         syncTopIconMetrics();
-        syncPanelSurfaceStyles();
-        syncBubbleStyles();
-        syncSelectionHighlightColors();
         applyModeUI();
     }
 
@@ -1003,12 +962,7 @@
     }
 
     function clearFloatInlineStyles() {
-        panelEl.style.width = '';
-        panelEl.style.height = '';
-        panelEl.style.left = '';
-        panelEl.style.top = '';
-        panelEl.style.right = '';
-        panelEl.style.bottom = '';
+        for (const key of FLOAT_STYLE_KEYS) panelEl.style[key] = '';
     }
 
     function applyModeUI() {
@@ -1026,7 +980,9 @@
             clearFloatInlineStyles();
         }
 
-        syncPanelSurfaceStyles();
+        if (isOpen) {
+            syncPanelSurfaceStyles();
+        }
         syncBodyReplaceClasses();
     }
 
@@ -1055,7 +1011,6 @@
         if (isOpen) {
             syncTopIconMetrics();
             syncPanelSurfaceStyles();
-            syncBubbleStyles();
             syncSelectionHighlightColors();
             if (prefs.mode === 'float') {
                 applyFloatBounds();
@@ -1074,14 +1029,32 @@
         syncBubbleStyles();
         const ctx = getContext();
         const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
+        const prevEntries = currentEntries;
         let chapters = 0;
+
+        // 按消息关键字段增量复用未变化楼层的解析结果（含懒加载全文索引缓存）
         currentEntries = chat.map((msg, i) => {
-            const entry = parseFloorEntry(msg, i);
+            const m = msg || {};
+            const isUser = Boolean(m.is_user);
+            const isSystem = Boolean(m.is_system);
+            const sender = String(m.name || (isUser ? '我' : '角色'));
+            const rawMes = String(m.mes ?? '');
+            const hasMedia = hasMessageMedia(m);
+            const prev = prevEntries[i];
+            const entry =
+                prev &&
+                prev.index === i &&
+                prev.rawMes === rawMes &&
+                prev.isUser === isUser &&
+                prev.isSystem === isSystem &&
+                prev.sender === sender &&
+                prev.hasMedia === hasMedia
+                    ? prev
+                    : parseFloorEntry(m, i);
             if (entry.hasHeading) chapters++;
             return entry;
         });
-        lastStats.total = currentEntries.length;
-        lastStats.chapters = chapters;
+        cachedChapters = chapters;
         renderList();
         syncActiveFloor();
     }
@@ -1136,7 +1109,8 @@
             });
         }
 
-        lastStats.shown = matches.length;
+        const total = currentEntries.length;
+        const shown = matches.length;
 
         const frag = hostDoc.createDocumentFragment();
         if (matches.length === 0) {
@@ -1220,8 +1194,8 @@
         }
 
         listEl.replaceChildren(frag);
-        const filterPart = lastStats.shown !== lastStats.total ? `（匹配 ${lastStats.shown}）` : '';
-        statusEl.textContent = `共 ${lastStats.total} 楼 · ${lastStats.chapters} 章${filterPart}`;
+        const filterPart = shown !== total ? `（匹配 ${shown}）` : '';
+        statusEl.textContent = `共 ${total} 楼 · ${cachedChapters} 章${filterPart}`;
     }
 
     function debouncedRefresh() {
@@ -1319,16 +1293,10 @@
 
     function probeChatSurfaceColor(chatEl) {
         if (typeof hostWin.getComputedStyle !== 'function') return '';
-        const candidates = [chatEl, hostDoc.getElementById('sheld'), hostDoc.body].filter(Boolean);
+        const candidates = [chatEl, hostDoc.getElementById('sheld'), hostDoc.body];
         for (const el of candidates) {
-            try {
-                const bg = hostWin.getComputedStyle(el)?.backgroundColor;
-                if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') {
-                    return bg;
-                }
-            } catch (_) {
-                // 忽略单节点读取失败
-            }
+            const bg = readComputed(el)?.backgroundColor;
+            if (isVisibleColor(bg)) return bg;
         }
         return '';
     }
@@ -1404,6 +1372,15 @@
         return hostDoc.querySelector(`#chat .mes[mesid="${mesid}"]`);
     }
 
+    function clearFlashHighlight() {
+        clearTimeout(flashTimer);
+        flashTimer = null;
+        if (flashTarget) {
+            flashTarget.classList.remove('st-ctoc-flash');
+            flashTarget = null;
+        }
+    }
+
     async function jumpToFloor(mesid) {
         const chatEl = hostDoc.getElementById('chat');
         if (!chatEl) {
@@ -1465,11 +1442,12 @@
         activeMesId = mesid;
         updateActiveHighlight();
 
-        // 4. 柔和淡出遮罩，并对目标楼层施加极淡的背景提示
-        target.classList.remove('st-ctoc-flash');
+        // 4. 柔和淡出遮罩，并对目标楼层施加极淡的背景提示（跟踪定时器防止连点提前清除）
+        clearFlashHighlight();
+        flashTarget = target;
         void target.offsetWidth;
         target.classList.add('st-ctoc-flash');
-        setTimeout(() => target.classList.remove('st-ctoc-flash'), 1250);
+        flashTimer = setTimeout(clearFlashHighlight, 1250);
 
         await hideJumpVeil(mySeq);
     }
@@ -1498,7 +1476,12 @@
             const handler = name === et.CHAT_CHANGED || name === et.CHAT_LOADED
                 ? () => {
                     activeMesId = null;
-                    if (isOpen) attachChatScrollListener();
+                    currentEntries = [];
+                    cachedChapters = 0;
+                    if (isOpen) {
+                        attachChatScrollListener();
+                        syncSelectionHighlightColors();
+                    }
                     debouncedRefresh();
                 }
                 : debouncedRefresh;
@@ -1515,6 +1498,7 @@
         clearTimeout(searchTimer);
         clearTimeout(resizeSaveTimer);
         clearTimeout(mountRetryTimer);
+        clearFlashHighlight();
         detachChatScrollListener();
         restoreScrollBehaviorNow();
 

@@ -5,7 +5,7 @@
 1. **酒馆助手 (JS-Slash-Runner) 单文件 JSON 导入**（无需建 Git 仓库）
 2. **SillyTavern 原生第三方扩展**（上传到独立 Git 仓库后通过酒馆「安装扩展」拉取）
 
-## 功能说明（v1.1.3）
+## 功能说明（v1.1.4）
 
 - **顶栏独立入口**：在 `#top-settings-holder` 追加列表图标按钮，运行时自动对齐相邻 `.drawer-icon` 的外框宽高、字号、内边距及垂直中心，并对 `fa-list-ol` 字形做 `0.86` 缩放，不改动酒馆自带抽屉互斥逻辑。
 - **三种显示模式与背景镜像**（面板右上角一键切换，配置按设备保存在 `localStorage`）：
@@ -65,7 +65,7 @@
 2. 在 SillyTavern 的 **扩展 → 安装扩展** 中填入仓库 URL 安装即可。
 
 ### 重新构建 JSON 包
-修改 `index.js` 或 `style.css` 后，在本目录执行：
+修改 `index.js` 或 `style.css` 后，在本目录执行（检测到 Node 时自动使用 `JSON.stringify` 输出更精简的 JSON，无 Node 时回退纯 PowerShell）：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build-jsr.ps1
