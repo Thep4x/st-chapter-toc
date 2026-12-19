@@ -246,6 +246,120 @@
         }
     }
 
+    const BUBBLE_VAR_NAMES = [
+        'bg-color', 'bg-image', 'bg-size', 'bg-position', 'bg-repeat',
+        'bg-origin', 'bg-clip', 'backdrop', 'shadow', 'border', 'fg',
+    ];
+
+    function clearBubbleVars(prefix) {
+        if (!panelEl) return;
+        for (const name of BUBBLE_VAR_NAMES) {
+            panelEl.style.removeProperty(`--st-ctoc-${prefix}-${name}`);
+        }
+    }
+
+    function pickBorderColor(cs) {
+        if (!cs) return '';
+        const sides = [
+            [cs.borderTopWidth, cs.borderTopStyle, cs.borderTopColor],
+            [cs.borderLeftWidth, cs.borderLeftStyle, cs.borderLeftColor],
+            [cs.borderRightWidth, cs.borderRightStyle, cs.borderRightColor],
+            [cs.borderBottomWidth, cs.borderBottomStyle, cs.borderBottomColor],
+        ];
+        for (const [w, style, color] of sides) {
+            if (parseFloat(w) > 0 && style && style !== 'none' && isVisibleColor(color)) {
+                return color;
+            }
+        }
+        return '';
+    }
+
+    function syncOneBubbleRole(isUser, prefix) {
+        clearBubbleVars(prefix);
+        if (!panelEl || typeof hostWin.getComputedStyle !== 'function') return;
+
+        const selector = isUser
+            ? '#chat .mes[is_user="true"]:not(.smallSysMes)'
+            : '#chat .mes[is_user="false"]:not(.smallSysMes)';
+        const mesEl = hostDoc.querySelector(selector);
+        if (!mesEl) return;
+
+        const mesBlock = mesEl.querySelector?.('.mes_block') || null;
+        const mesText = mesEl.querySelector?.('.mes_text') || null;
+        const mesPara = mesText?.querySelector?.('p') || null;
+        const layers = [mesText, mesBlock, mesEl].filter(Boolean);
+
+        // 背景取最内层有实际底色或背景图/渐变的节点
+        let bgCs = null;
+        for (const el of layers) {
+            try {
+                const cs = hostWin.getComputedStyle(el);
+                if (!cs) continue;
+                const hasBgColor = isVisibleColor(cs.backgroundColor);
+                const hasBgImage = Boolean(cs.backgroundImage && cs.backgroundImage !== 'none');
+                if (hasBgColor || hasBgImage) {
+                    bgCs = cs;
+                    break;
+                }
+            } catch (_) {
+                // 忽略单节点读取失败
+            }
+        }
+
+        if (bgCs) {
+            if (isVisibleColor(bgCs.backgroundColor)) {
+                panelEl.style.setProperty(`--st-ctoc-${prefix}-bg-color`, bgCs.backgroundColor);
+            }
+            if (bgCs.backgroundImage && bgCs.backgroundImage !== 'none') {
+                panelEl.style.setProperty(`--st-ctoc-${prefix}-bg-image`, bgCs.backgroundImage);
+                if (bgCs.backgroundSize) panelEl.style.setProperty(`--st-ctoc-${prefix}-bg-size`, bgCs.backgroundSize);
+                if (bgCs.backgroundPosition) panelEl.style.setProperty(`--st-ctoc-${prefix}-bg-position`, bgCs.backgroundPosition);
+                if (bgCs.backgroundRepeat) panelEl.style.setProperty(`--st-ctoc-${prefix}-bg-repeat`, bgCs.backgroundRepeat);
+                if (bgCs.backgroundOrigin) panelEl.style.setProperty(`--st-ctoc-${prefix}-bg-origin`, bgCs.backgroundOrigin);
+                if (bgCs.backgroundClip) panelEl.style.setProperty(`--st-ctoc-${prefix}-bg-clip`, bgCs.backgroundClip);
+            }
+        }
+
+        // 特殊效果（毛玻璃、阴影、边框色）跨层拾取首个非 none 值
+        for (const el of layers) {
+            try {
+                const cs = hostWin.getComputedStyle(el);
+                if (!cs) continue;
+                const backdrop = cs.backdropFilter || cs.webkitBackdropFilter;
+                if (backdrop && backdrop !== 'none' && !panelEl.style.getPropertyValue(`--st-ctoc-${prefix}-backdrop`)) {
+                    panelEl.style.setProperty(`--st-ctoc-${prefix}-backdrop`, backdrop);
+                }
+                if (cs.boxShadow && cs.boxShadow !== 'none' && !panelEl.style.getPropertyValue(`--st-ctoc-${prefix}-shadow`)) {
+                    panelEl.style.setProperty(`--st-ctoc-${prefix}-shadow`, cs.boxShadow);
+                }
+                const borderColor = pickBorderColor(cs);
+                if (borderColor && !panelEl.style.getPropertyValue(`--st-ctoc-${prefix}-border`)) {
+                    panelEl.style.setProperty(`--st-ctoc-${prefix}-border`, borderColor);
+                }
+            } catch (_) {
+                // 忽略单节点读取失败
+            }
+        }
+
+        // 字体颜色优先取正文段落 p，再依次回退 .mes_text / .mes_block / .mes
+        for (const el of [mesPara, mesText, mesBlock, mesEl].filter(Boolean)) {
+            try {
+                const fg = hostWin.getComputedStyle(el)?.color;
+                if (isVisibleColor(fg)) {
+                    panelEl.style.setProperty(`--st-ctoc-${prefix}-fg`, fg);
+                    break;
+                }
+            } catch (_) {
+                // 忽略单节点读取失败
+            }
+        }
+    }
+
+    function syncBubbleStyles() {
+        syncOneBubbleRole(true, 'user');
+        syncOneBubbleRole(false, 'bot');
+    }
+
     function syncSelectionHighlightColors() {
         if (!panelEl || typeof hostWin.getComputedStyle !== 'function') return;
         const probe =
@@ -776,6 +890,7 @@
             syncTopIconMetrics();
             if (isOpen) {
                 syncPanelSurfaceStyles();
+                syncBubbleStyles();
                 if (prefs.mode === 'float') {
                     applyFloatBounds();
                 }
@@ -789,6 +904,7 @@
 
         syncTopIconMetrics();
         syncPanelSurfaceStyles();
+        syncBubbleStyles();
         syncSelectionHighlightColors();
         applyModeUI();
     }
@@ -939,6 +1055,7 @@
         if (isOpen) {
             syncTopIconMetrics();
             syncPanelSurfaceStyles();
+            syncBubbleStyles();
             syncSelectionHighlightColors();
             if (prefs.mode === 'float') {
                 applyFloatBounds();
@@ -954,6 +1071,7 @@
     // ─── 目录渲染、全文搜索与实时同步 ───────────────────────────────────────
 
     function refreshList() {
+        syncBubbleStyles();
         const ctx = getContext();
         const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
         let chapters = 0;

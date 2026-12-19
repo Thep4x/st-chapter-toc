@@ -46,6 +46,31 @@ body.st-ctoc-replace-right #right-nav-panel {
     --st-ctoc-mark-bg: Highlight;
     --st-ctoc-mark-fg: HighlightText;
 
+    /* 对话气泡变量（默认对齐酒馆原生用户/角色消息底色，运行时镜像 #chat 实际气泡样式） */
+    --st-ctoc-user-bg-color: var(--SmartThemeUserMesBlurTintColor, rgba(128, 128, 128, 0.08));
+    --st-ctoc-user-bg-image: none;
+    --st-ctoc-user-bg-size: auto;
+    --st-ctoc-user-bg-position: 0% 0%;
+    --st-ctoc-user-bg-repeat: repeat;
+    --st-ctoc-user-bg-origin: padding-box;
+    --st-ctoc-user-bg-clip: border-box;
+    --st-ctoc-user-backdrop: none;
+    --st-ctoc-user-shadow: none;
+    --st-ctoc-user-border: transparent;
+    --st-ctoc-user-fg: var(--st-ctoc-fg);
+
+    --st-ctoc-bot-bg-color: var(--SmartThemeBotMesBlurTintColor, rgba(128, 128, 128, 0.06));
+    --st-ctoc-bot-bg-image: none;
+    --st-ctoc-bot-bg-size: auto;
+    --st-ctoc-bot-bg-position: 0% 0%;
+    --st-ctoc-bot-bg-repeat: repeat;
+    --st-ctoc-bot-bg-origin: padding-box;
+    --st-ctoc-bot-bg-clip: border-box;
+    --st-ctoc-bot-backdrop: none;
+    --st-ctoc-bot-shadow: none;
+    --st-ctoc-bot-border: transparent;
+    --st-ctoc-bot-fg: var(--st-ctoc-fg);
+
     position: fixed;
     display: none;
     flex-direction: column;
@@ -290,25 +315,47 @@ body.st-ctoc-replace-right #right-nav-panel {
     gap: 4px;
     padding: 7px 9px;
     border-radius: 8px;
-    border: 1px solid transparent;
-    background: rgba(128, 128, 128, 0.06);
+    border: 1px solid var(--st-ctoc-bot-border);
+    background-color: var(--st-ctoc-bot-bg-color);
+    background-image: var(--st-ctoc-bot-bg-image);
+    background-size: var(--st-ctoc-bot-bg-size);
+    background-position: var(--st-ctoc-bot-bg-position);
+    background-repeat: var(--st-ctoc-bot-bg-repeat);
+    background-origin: var(--st-ctoc-bot-bg-origin);
+    background-clip: var(--st-ctoc-bot-bg-clip);
+    backdrop-filter: var(--st-ctoc-bot-backdrop);
+    -webkit-backdrop-filter: var(--st-ctoc-bot-backdrop);
+    box-shadow: var(--st-ctoc-bot-shadow);
     cursor: pointer;
     text-align: left;
-    transition: background-color 120ms ease, border-color 120ms ease;
-    color: var(--st-ctoc-fg);
+    transition: border-color 120ms ease, outline-color 120ms ease;
+    color: var(--st-ctoc-bot-fg);
+}
+
+.st-ctoc-item.is-user {
+    border-color: var(--st-ctoc-user-border);
+    background-color: var(--st-ctoc-user-bg-color);
+    background-image: var(--st-ctoc-user-bg-image);
+    background-size: var(--st-ctoc-user-bg-size);
+    background-position: var(--st-ctoc-user-bg-position);
+    background-repeat: var(--st-ctoc-user-bg-repeat);
+    background-origin: var(--st-ctoc-user-bg-origin);
+    background-clip: var(--st-ctoc-user-bg-clip);
+    backdrop-filter: var(--st-ctoc-user-backdrop);
+    -webkit-backdrop-filter: var(--st-ctoc-user-backdrop);
+    box-shadow: var(--st-ctoc-user-shadow);
+    color: var(--st-ctoc-user-fg);
 }
 
 .st-ctoc-item:hover {
-    background: rgba(128, 128, 128, 0.13);
+    outline: 1px solid var(--st-ctoc-border);
+    outline-offset: -1px;
 }
 
 .st-ctoc-item.is-active {
-    background: rgba(128, 128, 128, 0.15);
     border-color: var(--st-ctoc-accent);
-}
-
-.st-ctoc-item.is-heading {
-    background: rgba(128, 128, 128, 0.1);
+    outline: 1px solid var(--st-ctoc-accent);
+    outline-offset: -1px;
 }
 
 .st-ctoc-item.is-hidden-mes {
@@ -374,14 +421,17 @@ body.st-ctoc-replace-right #right-nav-panel {
     font-size: 0.72em;
     padding: 0 4px;
     border-radius: 4px;
-    border: 1px solid var(--st-ctoc-border);
-    color: var(--st-ctoc-muted);
+    border: 1px solid rgba(128, 128, 128, 0.4);
+    border-color: color-mix(in srgb, currentColor 32%, transparent);
+    color: inherit;
+    opacity: 0.75;
     flex-shrink: 0;
 }
 
 .st-ctoc-item-detail {
     font-size: 0.84em;
-    color: var(--st-ctoc-muted);
+    color: inherit;
+    opacity: 0.8;
     line-height: 1.42;
     word-break: break-word;
     white-space: pre-line;
@@ -394,8 +444,8 @@ body.st-ctoc-replace-right #right-nav-panel {
 .st-ctoc-item-detail.is-quote {
     padding-left: 8px;
     border-left: 2px solid var(--st-ctoc-accent);
-    color: var(--st-ctoc-fg);
-    opacity: 0.86;
+    color: inherit;
+    opacity: 0.92;
 }
 
 /* 搜索高亮：复用正文 ::selection 选中配色 */
