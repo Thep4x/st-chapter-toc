@@ -7,27 +7,16 @@ body.st-ctoc-replace-right #right-nav-panel {
     pointer-events: none !important;
 }
 
-/* 顶栏入口按钮：沿用酒馆原生流式对齐并匹配相邻 .drawer-icon 尺寸，微缩 fa-list-ol 使其与名片/笑脸视觉等高居中 */
-#st-chapter-toc-drawer .st-ctoc-toggle {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-}
-
+/* 顶栏入口按钮：保持酒馆原生 .drawer-header / .drawer-icon 的 inline-block 基线流，仅微缩 fa-list-ol 使其与相邻图标视觉等高 */
 #st-chapter-toc-icon {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
     box-sizing: border-box;
     font-size: var(--topBarIconSize);
-    line-height: 1;
 }
 
 #st-chapter-toc-icon::before {
     display: inline-block;
     transform: scale(0.86);
     transform-origin: center;
-    line-height: 1;
 }
 
 #st-chapter-toc-panel {

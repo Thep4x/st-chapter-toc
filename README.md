@@ -5,9 +5,9 @@
 1. **酒馆助手 (JS-Slash-Runner) 单文件 JSON 导入**（无需建 Git 仓库）
 2. **SillyTavern 原生第三方扩展**（上传到独立 Git 仓库后通过酒馆「安装扩展」拉取）
 
-## 功能说明（v1.1.6）
+## 功能说明（v1.1.7）
 
-- **顶栏独立入口**：在 `#top-settings-holder` 追加列表图标按钮，运行时自动对齐相邻 `.drawer-icon` 的外框宽高、字号、内边距及垂直中心，并对 `fa-list-ol` 字形做 `0.86` 缩放，不改动酒馆自带抽屉互斥逻辑。
+- **顶栏独立入口**：在 `#top-settings-holder` 追加列表图标按钮，运行时自动同步相邻原生按钮及其外层容器的布局流（`display` / `line-height` / `vertical-align` / `padding` / `margin`）并做垂直中心微调，对 `fa-list-ol` 字形做 `0.86` 缩放，不改动酒馆自带抽屉互斥逻辑。
 - **三种显示模式与背景镜像**（面板右上角一键切换，配置按设备保存在 `localStorage`）：
   - **预设/角色栏背景镜像**：默认变量对齐酒馆 `.drawer-content`（`--SmartThemeBlurTintColor`），并在打开、切换模式、切换聊天与 `resize` 时实时镜像对应原生栏（左 `#left-nav-panel` / 右 `#right-nav-panel`）的 `backgroundColor`、`backgroundImage`（渐变/纹理）、`backdropFilter` 与 `color`；若原生栏本身完全透明则依次回退另一侧栏、已打开的 `.drawer-content`、`#chat`、`body`。
   - **替代左侧预设栏 / 右侧角色栏（默认）**：无边框、无圆角、无阴影、无细线间隔，与中间正文栏无缝衔接；仅隐藏原生栏视觉与点击，不改写酒馆的 `openDrawer` / `pinnedOpen` 状态。
@@ -28,8 +28,8 @@
   - 懒加载索引**完整楼层文本**（不再受 2400 字预览截断限制），命中时详情区自动展示关键词上下文片段并高亮。
   - **纯数字查询**：同时返回对应楼层号（置顶并高亮楼层徽章）以及全文中包含该数字的所有楼层。
 - **无滚动等待淡入淡出跳转**：
-  - 绕过酒馆自带的慢速 `smooth` 滚动：点击后在 `#chat` 区域上方覆盖与当前正文背景同色的轻柔遮罩（`#st-chapter-toc-veil`）淡入，静默通过 `#show_more_messages` 补加载缺失楼层并瞬时定位 `scrollTop`，随后柔和淡出遮罩并对目标楼层施加极淡的背景提示。
-  - 被隐藏（`display: none`）的楼层会收起遮罩并给出提示。
+  - 绕过酒馆自带的慢速 `smooth` 滚动：点击后在 `#chat` 区域上方覆盖与当前正文背景同色的轻柔遮罩（`#st-chapter-toc-veil`）淡入，按批次顺序等待 `MORE_MESSAGES_LOADED` 与渲染帧补加载缺失楼层（防止大对话并发加载堆积内存）并瞬时定位 `scrollTop`，随后柔和淡出遮罩并对目标楼层施加极淡的背景提示。
+  - 被隐藏（`display: none`）的楼层会收起遮罩并给出提示；完整同步删楼、删/切多 roll（swipe）、切换多开场白、隐藏/取消隐藏与续写/重 roll 等酒馆操作。
   - 实时跟随 `#chat` 滚动高亮当前阅读楼层，底部提供跳到 0 楼 / 定位当前 / 最新楼层按钮。
 
 ## 导入方案对比：酒馆助手 JSON vs 独立 Git 扩展

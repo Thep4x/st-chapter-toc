@@ -149,6 +149,19 @@
 
     // ─── 主题样式同步（顶栏图标尺寸 + 正文选中高亮配色） ─────────────────────
 
+    function readBoxShorthand(cs, prop) {
+        if (!cs) return '';
+        if (cs[prop]) return cs[prop];
+        const t = cs[`${prop}Top`];
+        const r = cs[`${prop}Right`];
+        const b = cs[`${prop}Bottom`];
+        const l = cs[`${prop}Left`];
+        if (t !== undefined && r !== undefined && b !== undefined && l !== undefined) {
+            return `${t} ${r} ${b} ${l}`;
+        }
+        return '';
+    }
+
     function syncTopIconMetrics() {
         if (!iconEl || typeof hostWin.getComputedStyle !== 'function') return;
         const holder = hostDoc.getElementById('top-settings-holder') || hostDoc.getElementById('top-bar');
@@ -161,21 +174,44 @@
         if (!refIcon) return;
 
         try {
+            // 同步外层容器（.drawer-header）排布，确保与原生图标处于完全一致的布局流与基线
+            const toggleWrap = iconEl.parentElement;
+            const refToggle = refIcon.parentElement;
+            if (toggleWrap && refToggle) {
+                const tcs = readComputed(refToggle);
+                if (tcs) {
+                    if (tcs.display) toggleWrap.style.display = tcs.display;
+                    if (tcs.alignItems) toggleWrap.style.alignItems = tcs.alignItems;
+                    if (tcs.justifyContent) toggleWrap.style.justifyContent = tcs.justifyContent;
+                    const tPad = readBoxShorthand(tcs, 'padding');
+                    const tMargin = readBoxShorthand(tcs, 'margin');
+                    if (tPad) toggleWrap.style.padding = tPad;
+                    if (tMargin) toggleWrap.style.margin = tMargin;
+                }
+            }
+
             const cs = hostWin.getComputedStyle(refIcon);
-            if (cs.fontSize && parseFloat(cs.fontSize) > 0) {
-                iconEl.style.fontSize = cs.fontSize;
-            }
-            const pad = cs.padding || (cs.paddingTop !== undefined
-                ? `${cs.paddingTop} ${cs.paddingRight} ${cs.paddingBottom} ${cs.paddingLeft}`
-                : '');
-            if (pad && !pad.includes('undefined')) {
-                iconEl.style.padding = pad;
-            }
+            if (cs.display) iconEl.style.display = cs.display;
+            if (cs.fontSize && parseFloat(cs.fontSize) > 0) iconEl.style.fontSize = cs.fontSize;
+            if (cs.lineHeight) iconEl.style.lineHeight = cs.lineHeight;
+            if (cs.verticalAlign) iconEl.style.verticalAlign = cs.verticalAlign;
+            if (cs.alignItems) iconEl.style.alignItems = cs.alignItems;
+            if (cs.justifyContent) iconEl.style.justifyContent = cs.justifyContent;
+            const pad = readBoxShorthand(cs, 'padding');
+            const margin = readBoxShorthand(cs, 'margin');
+            if (pad) iconEl.style.padding = pad;
+            if (margin) iconEl.style.margin = margin;
+
             const rect = refIcon.getBoundingClientRect?.();
             if (rect && rect.width > 0 && rect.height > 0) {
-                iconEl.style.width = `${Math.round(rect.width * 10) / 10}px`;
-                iconEl.style.height = `${Math.round(rect.height * 10) / 10}px`;
-                // 按相邻图标的实际垂直中心对齐，规避主题 padding / line-height 带来的微偏
+                if (cs.display && (cs.display.includes('flex') || cs.display.includes('grid'))) {
+                    iconEl.style.width = `${Math.round(rect.width * 10) / 10}px`;
+                    iconEl.style.height = `${Math.round(rect.height * 10) / 10}px`;
+                } else {
+                    iconEl.style.width = '';
+                    iconEl.style.height = '';
+                }
+                // 再按相邻图标的实际垂直中心做亚像素微调，兜底自定义主题的定位偏移
                 iconEl.style.transform = '';
                 const myRect = iconEl.getBoundingClientRect?.();
                 if (myRect && myRect.height > 0) {
@@ -365,7 +401,7 @@
     const THINK_OPEN_RE = /<(think|thought)\b[^>]*>/i;
     const HTML_COMMENT_RE = new RegExp('<' + '!--[\\s\\S]*?-->', 'g');
     const HTML_TAG_RE = /<[^>]+>/g;
-    const ATX_HEADING_RE = /^[ \t]*(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/;
+    const ATX_HEADING_RE = /^[ \t]*(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?$/;
     const BLOCKQUOTE_RE = /^[ \t]*>[ \t]?(.*)$/;
     const FENCE_MARKER_RE = /^[ \t]{0,3}(`{3,}|~{3,})/;
     const FENCE_BLOCK_RE = /```[\s\S]*?(?:```|$)/g;
@@ -481,7 +517,7 @@
             }
             if (fenceChar) continue;
 
-            const hm = ATX_HEADING_RE.exec(line);
+            const hm = ATX_HEADING_RE.exec(line.trimEnd());
             if (hm) {
                 return { lineIndex: i, level: hm[1].length, rawTitle: hm[2] };
             }
@@ -830,8 +866,14 @@
         bindFloatResizeObserver();
 
         // 若用户在替换模式下主动点击原左侧/右侧图标，关闭目录面板；若原生栏本已打开则拦截本次点击以避免误关
+        // 同时监听楼层隐藏/取消隐藏按钮点击（酒馆 hideChatMessageRange 不触发 eventSource 事件）
         addDomListener(hostDoc, 'click', (e) => {
-            if (!isOpen || prefs.mode === 'float' || !e.target?.closest) return;
+            if (!isOpen || !e.target?.closest) return;
+            if (e.target.closest('.mes_hide, .mes_unhide')) {
+                debouncedRefresh();
+                return;
+            }
+            if (prefs.mode === 'float') return;
             const isLeft = prefs.mode === 'left';
             const iconSelector = isLeft ? '#leftNavDrawerIcon' : '#rightNavDrawerIcon';
             if (!e.target.closest(iconSelector)) return;
@@ -1014,6 +1056,13 @@
             scrollTocToActive();
         } else {
             detachChatScrollListener();
+            // 面板关闭且未在搜索时释放全文检索字符串缓存，降低超长对话空闲内存占用
+            if (!searchQuery) {
+                for (let i = 0; i < currentEntries.length; i++) {
+                    currentEntries[i].fullPlainText = null;
+                    currentEntries[i].fullPlainLower = null;
+                }
+            }
         }
     }
 
@@ -1050,6 +1099,12 @@
             return entry;
         });
         cachedChapters = chapters;
+        if (activeMesId !== null && activeMesId >= currentEntries.length) {
+            activeMesId = null;
+        }
+        if (flashTarget && flashTarget.isConnected === false) {
+            clearFlashHighlight();
+        }
         renderList();
         syncActiveFloor();
     }
@@ -1326,7 +1381,42 @@
         }
     }
 
-    async function loadFloorIntoDOM(mesid) {
+    function waitNextFrame() {
+        if (typeof hostWin.requestAnimationFrame === 'function') {
+            return new Promise((resolve) => hostWin.requestAnimationFrame(() => resolve()));
+        }
+        return waitMs(16);
+    }
+
+    function waitForMoreMessagesLoaded(ctx, timeoutMs = 350) {
+        const eventSource = ctx?.eventSource;
+        const evName = ctx?.event_types?.MORE_MESSAGES_LOADED;
+        if (!eventSource || !evName || typeof eventSource.on !== 'function') {
+            return waitMs(60);
+        }
+        return new Promise((resolve) => {
+            let done = false;
+            const finish = () => {
+                if (done) return;
+                done = true;
+                clearTimeout(timer);
+                try {
+                    if (typeof eventSource.removeListener === 'function') {
+                        eventSource.removeListener(evName, finish);
+                    } else if (typeof eventSource.off === 'function') {
+                        eventSource.off(evName, finish);
+                    }
+                } catch (_) {
+                    // 忽略移除异常
+                }
+                resolve();
+            };
+            const timer = setTimeout(finish, timeoutMs);
+            eventSource.on(evName, finish);
+        });
+    }
+
+    async function loadFloorIntoDOM(mesid, mySeq) {
         let target = hostDoc.querySelector(`#chat .mes[mesid="${mesid}"]`);
         if (target) return target;
 
@@ -1334,17 +1424,22 @@
         const chatLen = Array.isArray(ctx?.chat) ? ctx.chat.length : 0;
         if (mesid < 0 || mesid >= chatLen) return null;
 
-        // 直接循环触发 #show_more_messages 加载缺失楼层，绕过酒馆 /chat-jump 自带的慢速 smooth 滚动
+        // 每次点击 #show_more_messages 后等待 MORE_MESSAGES_LOADED 与渲染帧完成，避免并发堆叠触发内存峰值
         const maxSteps = Math.min(500, Math.max(80, chatLen));
         let stallCount = 0;
         for (let step = 0; step < maxSteps; step++) {
+            if (disposed || mySeq !== jumpSeq) return null;
             const showMoreBtn = hostDoc.getElementById('show_more_messages');
             const firstMes = hostDoc.querySelector('#chat .mes[mesid]');
             const firstId = firstMes ? Number(firstMes.getAttribute('mesid')) : NaN;
             if (!showMoreBtn || (Number.isFinite(firstId) && firstId <= mesid)) break;
 
+            const loadedPromise = waitForMoreMessagesLoaded(ctx, 350);
             showMoreBtn.click();
-            await waitMs(20);
+            await loadedPromise;
+            await waitNextFrame();
+            if (disposed || mySeq !== jumpSeq) return null;
+
             target = hostDoc.querySelector(`#chat .mes[mesid="${mesid}"]`);
             if (target) return target;
 
@@ -1352,7 +1447,7 @@
             const nextFirstId = nextFirstMes ? Number(nextFirstMes.getAttribute('mesid')) : NaN;
             if (Number.isFinite(firstId) && Number.isFinite(nextFirstId) && nextFirstId >= firstId) {
                 stallCount++;
-                if (stallCount >= 6) break;
+                if (stallCount >= 4) break;
             } else {
                 stallCount = 0;
             }
@@ -1385,60 +1480,66 @@
         const mySeq = ++jumpSeq;
         const veil = ensureJumpVeil(chatEl);
 
-        // 1. 使用与当前正文背景同色的轻柔遮罩淡入（避免改写 #chat opacity 触发 backdrop-filter 闪跳）
-        veil.style.transition = '';
-        veil.style.opacity = '0';
-        veil.style.display = 'block';
-        void veil.offsetWidth;
-        veil.style.transition = 'opacity 110ms ease-out';
-        veil.style.opacity = '0.62';
-        await waitMs(115);
-        if (disposed || mySeq !== jumpSeq) return;
+        try {
+            // 1. 使用与当前正文背景同色的轻柔遮罩淡入（避免改写 #chat opacity 触发 backdrop-filter 闪跳）
+            veil.style.transition = '';
+            veil.style.opacity = '0';
+            veil.style.display = 'block';
+            void veil.offsetWidth;
+            veil.style.transition = 'opacity 110ms ease-out';
+            veil.style.opacity = '0.62';
+            await waitMs(115);
+            if (disposed || mySeq !== jumpSeq) return;
 
-        // 2. 如目标楼层尚未渲染，在柔和遮罩期间静默加载
-        const target = await loadFloorIntoDOM(mesid);
-        if (disposed || mySeq !== jumpSeq) return;
+            // 2. 如目标楼层尚未渲染，在柔和遮罩期间按批次顺序静默加载
+            const target = await loadFloorIntoDOM(mesid, mySeq);
+            if (disposed || mySeq !== jumpSeq) return;
 
-        if (!target) {
-            await hideJumpVeil(mySeq);
-            if (!disposed && mySeq === jumpSeq) {
-                notifyInfo(`未能定位到第 #${mesid} 楼，可能尚未渲染或索引无效`);
+            if (!target) {
+                await hideJumpVeil(mySeq);
+                if (!disposed && mySeq === jumpSeq) {
+                    notifyInfo(`未能定位到第 #${mesid} 楼，可能尚未渲染或索引无效`);
+                }
+                return;
             }
-            return;
-        }
 
-        const style = hostWin.getComputedStyle?.(target);
-        if (style && style.display === 'none') {
-            await hideJumpVeil(mySeq);
-            if (!disposed && mySeq === jumpSeq) {
-                notifyInfo(`第 #${mesid} 楼当前被隐藏，无法滚动定位`);
+            const style = hostWin.getComputedStyle?.(target);
+            if (style && style.display === 'none') {
+                await hideJumpVeil(mySeq);
+                if (!disposed && mySeq === jumpSeq) {
+                    notifyInfo(`第 #${mesid} 楼当前被隐藏，无法滚动定位`);
+                }
+                return;
             }
-            return;
-        }
 
-        // 3. 绕过 smooth 滚动，瞬时定位到目标楼层
-        if (!savedScrollBehavior || savedScrollBehavior.el !== chatEl) {
+            // 3. 绕过 smooth 滚动，瞬时定位到目标楼层
+            if (!savedScrollBehavior || savedScrollBehavior.el !== chatEl) {
+                restoreScrollBehaviorNow();
+                savedScrollBehavior = { el: chatEl, value: chatEl.style.scrollBehavior };
+            }
+            chatEl.style.scrollBehavior = 'auto';
+            const elRect = target.getBoundingClientRect();
+            const chatRect = chatEl.getBoundingClientRect();
+            const scrollTop = Math.max(0, elRect.top - chatRect.top + chatEl.scrollTop - 10);
+            chatEl.scrollTop = scrollTop;
             restoreScrollBehaviorNow();
-            savedScrollBehavior = { el: chatEl, value: chatEl.style.scrollBehavior };
+
+            activeMesId = mesid;
+            updateActiveHighlight();
+
+            // 4. 柔和淡出遮罩，并对目标楼层施加极淡的背景提示（跟踪定时器防止连点提前清除）
+            clearFlashHighlight();
+            flashTarget = target;
+            void target.offsetWidth;
+            target.classList.add('st-ctoc-flash');
+            flashTimer = setTimeout(clearFlashHighlight, 1250);
+
+            await hideJumpVeil(mySeq);
+        } catch (err) {
+            console.warn('[ChapterTOC] 跳转楼层异常:', err);
+            restoreScrollBehaviorNow();
+            await hideJumpVeil(mySeq);
         }
-        chatEl.style.scrollBehavior = 'auto';
-        const elRect = target.getBoundingClientRect();
-        const chatRect = chatEl.getBoundingClientRect();
-        const scrollTop = Math.max(0, elRect.top - chatRect.top + chatEl.scrollTop - 10);
-        chatEl.scrollTop = scrollTop;
-        restoreScrollBehaviorNow();
-
-        activeMesId = mesid;
-        updateActiveHighlight();
-
-        // 4. 柔和淡出遮罩，并对目标楼层施加极淡的背景提示（跟踪定时器防止连点提前清除）
-        clearFlashHighlight();
-        flashTarget = target;
-        void target.offsetWidth;
-        target.classList.add('st-ctoc-flash');
-        flashTimer = setTimeout(clearFlashHighlight, 1250);
-
-        await hideJumpVeil(mySeq);
     }
 
     // ─── 酒馆事件绑定与生命周期 ──────────────────────────────────────────────
@@ -1459,21 +1560,38 @@
             et.MESSAGE_UPDATED,
             et.MESSAGE_SWIPED,
             et.MESSAGE_SWIPE_DELETED,
+            et.CHARACTER_FIRST_MESSAGE_SELECTED,
+            et.CHARACTER_MESSAGE_RENDERED,
+            et.USER_MESSAGE_RENDERED,
+            et.GENERATION_ENDED,
+            et.GENERATION_STOPPED,
+            et.MORE_MESSAGES_LOADED,
         ].filter(Boolean);
 
         for (const name of names) {
-            const handler = name === et.CHAT_CHANGED || name === et.CHAT_LOADED
-                ? () => {
+            let handler;
+            if (name === et.CHAT_CHANGED || name === et.CHAT_LOADED) {
+                handler = () => {
                     activeMesId = null;
                     currentEntries = [];
                     cachedChapters = 0;
+                    clearFlashHighlight();
                     if (isOpen) {
                         attachChatScrollListener();
                         syncPanelSurfaceStyles();
                     }
                     debouncedRefresh();
-                }
-                : debouncedRefresh;
+                };
+            } else if (name === et.MORE_MESSAGES_LOADED) {
+                handler = () => {
+                    if (isOpen && !disposed) {
+                        syncBubbleStyles();
+                        syncActiveFloor();
+                    }
+                };
+            } else {
+                handler = debouncedRefresh;
+            }
             eventSource.on(name, handler);
             boundEvents.push({ eventSource, name, handler });
         }
