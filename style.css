@@ -35,7 +35,8 @@ body.st-ctoc-replace-right #right-nav-panel {
 }
 
 #st-chapter-toc-panel {
-    --st-ctoc-bg: var(--SmartThemeChatTintColor, var(--SmartThemeBlurTintColor, rgba(23, 23, 23, 0.94)));
+    /* 默认对齐酒馆 .drawer-content（预设栏 / 角色栏）表面变量，运行时再镜像对应面板的实际背景样式 */
+    --st-ctoc-bg: var(--SmartThemeBlurTintColor, var(--SmartThemeChatTintColor, rgba(23, 23, 23, 0.94)));
     --st-ctoc-float-bg: var(--SmartThemeBlurTintColor, rgba(23, 23, 23, 0.94));
     --st-ctoc-fg: var(--SmartThemeBodyColor, rgb(220, 220, 210));
     --st-ctoc-muted: var(--SmartThemeEmColor, rgb(145, 145, 145));

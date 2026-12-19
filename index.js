@@ -172,6 +172,80 @@
         }
     }
 
+    function isVisibleColor(color) {
+        return Boolean(color && color !== 'rgba(0, 0, 0, 0)' && color !== 'transparent');
+    }
+
+    function clearMirroredSurfaceStyles() {
+        if (!panelEl) return;
+        panelEl.style.backgroundColor = '';
+        panelEl.style.backgroundImage = '';
+        panelEl.style.backgroundSize = '';
+        panelEl.style.backgroundPosition = '';
+        panelEl.style.backgroundRepeat = '';
+        panelEl.style.backgroundOrigin = '';
+        panelEl.style.backgroundClip = '';
+        panelEl.style.backdropFilter = '';
+        panelEl.style.webkitBackdropFilter = '';
+        panelEl.style.color = '';
+        panelEl.style.removeProperty('--st-ctoc-fg');
+    }
+
+    function syncPanelSurfaceStyles() {
+        if (!panelEl || typeof hostWin.getComputedStyle !== 'function') return;
+
+        // 优先镜像当前模式对应的原生栏（左侧预设栏 #left-nav-panel / 右侧角色栏 #right-nav-panel）
+        const leftPanel = hostDoc.getElementById('left-nav-panel');
+        const rightPanel = hostDoc.getElementById('right-nav-panel');
+        const openDrawer = hostDoc.querySelector('.drawer-content.openDrawer');
+        const chatEl = hostDoc.getElementById('chat');
+        const preferred = prefs.mode === 'left'
+            ? [leftPanel, rightPanel, openDrawer, chatEl, hostDoc.body]
+            : [rightPanel, leftPanel, openDrawer, chatEl, hostDoc.body];
+
+        let matched = null;
+        for (const el of preferred) {
+            if (!el) continue;
+            try {
+                const cs = hostWin.getComputedStyle(el);
+                if (!cs) continue;
+                const hasBgColor = isVisibleColor(cs.backgroundColor);
+                const hasBgImage = Boolean(cs.backgroundImage && cs.backgroundImage !== 'none');
+                if (hasBgColor || hasBgImage) {
+                    matched = cs;
+                    break;
+                }
+            } catch (_) {
+                // 忽略单节点样式读取失败
+            }
+        }
+
+        clearMirroredSurfaceStyles();
+        if (!matched) return;
+
+        if (isVisibleColor(matched.backgroundColor)) {
+            panelEl.style.backgroundColor = matched.backgroundColor;
+        }
+        if (matched.backgroundImage && matched.backgroundImage !== 'none') {
+            panelEl.style.backgroundImage = matched.backgroundImage;
+            if (matched.backgroundSize) panelEl.style.backgroundSize = matched.backgroundSize;
+            if (matched.backgroundPosition) panelEl.style.backgroundPosition = matched.backgroundPosition;
+            if (matched.backgroundRepeat) panelEl.style.backgroundRepeat = matched.backgroundRepeat;
+            if (matched.backgroundOrigin) panelEl.style.backgroundOrigin = matched.backgroundOrigin;
+            if (matched.backgroundClip) panelEl.style.backgroundClip = matched.backgroundClip;
+        }
+        if (matched.backdropFilter) {
+            panelEl.style.backdropFilter = matched.backdropFilter;
+        }
+        if (matched.webkitBackdropFilter) {
+            panelEl.style.webkitBackdropFilter = matched.webkitBackdropFilter;
+        }
+        if (isVisibleColor(matched.color)) {
+            panelEl.style.color = matched.color;
+            panelEl.style.setProperty('--st-ctoc-fg', matched.color);
+        }
+    }
+
     function syncSelectionHighlightColors() {
         if (!panelEl || typeof hostWin.getComputedStyle !== 'function') return;
         const probe =
@@ -700,8 +774,11 @@
 
         addDomListener(hostWin, 'resize', () => {
             syncTopIconMetrics();
-            if (isOpen && prefs.mode === 'float') {
-                applyFloatBounds();
+            if (isOpen) {
+                syncPanelSurfaceStyles();
+                if (prefs.mode === 'float') {
+                    applyFloatBounds();
+                }
             }
         });
 
@@ -711,6 +788,7 @@
         hostDoc.body.appendChild(panelEl);
 
         syncTopIconMetrics();
+        syncPanelSurfaceStyles();
         syncSelectionHighlightColors();
         applyModeUI();
     }
@@ -832,6 +910,7 @@
             clearFloatInlineStyles();
         }
 
+        syncPanelSurfaceStyles();
         syncBodyReplaceClasses();
     }
 
@@ -859,6 +938,7 @@
 
         if (isOpen) {
             syncTopIconMetrics();
+            syncPanelSurfaceStyles();
             syncSelectionHighlightColors();
             if (prefs.mode === 'float') {
                 applyFloatBounds();
