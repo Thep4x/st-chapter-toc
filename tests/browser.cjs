@@ -2,11 +2,12 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { chromium } = require('playwright');
+const { chromium, webkit } = require('playwright');
 
 const root = path.resolve(__dirname, '..');
 const icon = '#st-chapter-toc-icon';
 const panel = '#st-chapter-toc-panel';
+const bookmark = '#st-chapter-toc-bookmark';
 const search = '.st-ctoc-search';
 const items = '.st-ctoc-item';
 const prefsKey = 'st_chapter_toc_prefs_v1';
@@ -143,7 +144,9 @@ async function layout(browser, width, height, embedded) {
     const getBounds = () => page.locator(panel).boundingBox();
     const docked = await getBounds();
     const button = await page.locator('.st-ctoc-actions button').first().boundingBox();
-    assert.equal(docked.width, width <= 1000 ? width : Math.max(240, width * 0.225));
+    // WebKit 的动态视口宽度可能差一个布局单位（1/64 CSS 像素）。
+    const expectedWidth = width <= 1000 ? width : Math.max(240, width * 0.225);
+    assert.ok(Math.abs(docked.width - expectedWidth) < 0.1, `面板宽度 ${docked.width}，预期 ${expectedWidth}`);
     assert.equal(docked.y, width <= 1000 ? 45 : 0);
     assert.ok(button.height >= (width <= 1000 ? 36 : 24));
     await checkControls(page);
@@ -184,6 +187,222 @@ async function layout(browser, width, height, embedded) {
         assert.equal(await page.locator('#st-chapter-toc-style').count(), 0);
     }
     console.log(width, height, embedded ? 'JSON' : '原生', '布局通过');
+    await finish();
+}
+
+async function mobileViewport(browser, embedded) {
+    const { page, finish } = await openFixture(browser, 390, 844, embedded);
+    const bounds = selector => page.locator(selector).boundingBox();
+    const saved = () => page.evaluate(key => localStorage.getItem(key), prefsKey);
+    // 模拟宿主开放的安全区域，页面滚动和键盘调整均不触发布局视口 resize。
+    await page.addStyleTag({ content: panel + ',' + bookmark + ` {
+        --st-ctoc-safe-top: 50px; --st-ctoc-safe-bottom: 24px;
+        --st-ctoc-safe-left: 32px; --st-ctoc-safe-right: 20px;
+    }` });
+    const viewport = (height, offsetTop) => page.evaluate(async ([height, offsetTop]) => {
+        for (const [key, value] of Object.entries({ height, offsetTop })) {
+            Object.defineProperty(visualViewport, key, { value, configurable: true });
+        }
+        visualViewport.dispatchEvent(new Event('resize'));
+        visualViewport.dispatchEvent(new Event('scroll'));
+        await new Promise(requestAnimationFrame);
+    }, [height, offsetTop]);
+    await page.tap(icon);
+    assert.equal((await bounds(panel)).y, 50);
+    await page.tap('.fa-bookmark');
+    await page.tap(bookmark);
+    const original = await bounds(bookmark);
+    assert.equal(original.x + original.width, 370);
+    assert.ok(await page.locator(bookmark).evaluate(el => {
+        const r = el.getBoundingClientRect();
+        return document.elementFromPoint(r.left - 8, r.top + r.height / 2) === el;
+    }), '触屏书签向屏幕内侧额外提供点击区域');
+    const drag = async (selector, x, y) => {
+        const start = await bounds(selector);
+        await page.mouse.move(start.x + 8, start.y + 12);
+        await page.mouse.down();
+        await page.mouse.move(x, y, { steps: 4 });
+        await page.mouse.up();
+    };
+    await drag(bookmark, 4, 400);
+    assert.equal((await bounds(bookmark)).x, 32);
+    await drag(bookmark, 180, 2);
+    assert.equal((await bounds(bookmark)).y, 50);
+    await drag(bookmark, 202, 842);
+    const bottom = await bounds(bookmark);
+    assert.equal(bottom.y + bottom.height, 820);
+    const pref = await saved();
+    await viewport(365, 60);
+    const plain = await bounds(bookmark);
+    assert.equal(plain.y + plain.height, 401, '没有输入焦点时保留底部安全区');
+    await page.evaluate(() => {
+        const input = document.createElement('textarea');
+        document.querySelector('#send_form').appendChild(input);
+        input.focus({ preventScroll: true });
+    });
+    await viewport(360, 60);
+    const raised = await bounds(bookmark);
+    assert.equal(raised.y + raised.height, 420, '键盘上方不重复预留 Home 条');
+    await viewport(805, 0);
+    assert.equal((await bounds(bookmark)).y + raised.height, 781, '地址栏小幅变化仍保留安全区');
+    await viewport(844, 0);
+    assert.deepEqual(await bounds(bookmark), bottom);
+    assert.equal(await saved(), pref);
+    await drag(bookmark, 389, 64);
+    await page.tap(bookmark);
+    const close = await bounds('.fa-xmark');
+    assert.ok((await bounds(bookmark)).y >= close.y + close.height);
+    await viewport(153, 0);
+    assert.equal(await page.locator(bookmark).isVisible(), false);
+    await viewport(844, 0);
+    assert.ok(await page.locator(bookmark).isVisible());
+    await page.tap('.fa-up-down-left-right');
+    await drag('.st-ctoc-header', 0, 1);
+    const float = await bounds(panel);
+    assert.equal(float.x, 32);
+    assert.equal(float.y, 50);
+    assert.ok(float.x + float.width <= 370);
+    const floatPref = await saved();
+    await page.focus(search);
+    await viewport(314, 75);
+    const resized = await bounds(panel);
+    assert.equal(resized.y, 125);
+    assert.equal(resized.height, 314 - 50 - 8);
+    await checkControls(page);
+    await viewport(844, 0);
+    assert.deepEqual(await bounds(panel), float);
+    assert.equal(await saved(), floatPref);
+    await page.tap('.fa-xmark');
+    assert.equal(await page.locator(panel).isVisible(), false);
+    console.log(embedded ? 'JSON' : '原生', '四边安全区、键盘避让、关闭按钮和偏好恢复通过');
+    await finish();
+}
+
+async function touchPagination(browser) {
+    const { page, finish } = await openFixture(browser, 390, 844, true);
+    await page.evaluate(() => setChat(1000, 970));
+    await page.tap(icon);
+    assert.equal(await page.locator(items).count(), 1000);
+    await page.evaluate(() => setChat(2100, 2060));
+    const select = page.locator('.st-ctoc-page-select');
+    await select.waitFor();
+    assert.equal(await select.inputValue(), '5');
+    assert.equal(await page.locator(items).count(), 350);
+    await select.selectOption('1');
+    await page.setViewportSize({ width: 844, height: 390 });
+    await page.focus(search);
+    await page.evaluate(() => {
+        document.querySelector('aside').style.setProperty('--st-ctoc-safe-bottom', '20px');
+        Object.defineProperty(visualViewport, 'height', { value: 185, configurable: true });
+        visualViewport.dispatchEvent(new Event('resize'));
+    });
+    await page.waitForSelector('.st-ctoc-compact');
+    await checkControls(page);
+    assert.equal(await page.locator(panel).evaluate(el => el.scrollHeight - el.clientHeight), 0);
+    assert.equal(await page.locator('.st-ctoc-footer').evaluate(el => el.getBoundingClientRect().bottom), 185);
+    assert.ok((await page.locator('.st-ctoc-list').boundingBox()).height >= 44);
+    await page.fill(search, '1888');
+    await page.waitForSelector('.is-floor-match');
+    assert.equal(await page.locator(items).first().getAttribute('data-mesid'), '1888');
+    await page.fill(search, '');
+    assert.equal(await select.inputValue(), '1');
+    assert.equal(await page.locator(items).first().getAttribute('data-mesid'), '350');
+    await page.tap('.fa-crosshairs');
+    assert.equal(await select.inputValue(), '5');
+    console.log('触屏分页、横屏紧凑布局、跨页搜索和阅读定位通过');
+    await finish();
+}
+
+async function compactControls(browser) {
+    const { page, finish } = await openFixture(browser, 620, 390, true);
+    await page.addStyleTag({ content: panel + ` {
+        --st-ctoc-safe-left: 59px; --st-ctoc-safe-right: 59px;
+    }` });
+    await page.tap(icon);
+    await page.evaluate(() => {
+        Object.defineProperty(visualViewport, 'height', { value: 185, configurable: true });
+        visualViewport.dispatchEvent(new Event('resize'));
+    });
+    await page.waitForSelector('.st-ctoc-compact');
+    for (const width of [620, 667, 844]) {
+        await page.setViewportSize({ width, height: 390 });
+        await checkControls(page);
+        const metrics = await page.evaluate(() => {
+            const rect = s => document.querySelector(s).getBoundingClientRect();
+            const actions = rect('.st-ctoc-actions');
+            const footer = rect('.st-ctoc-footer-actions');
+            return {
+                gap: rect('.st-ctoc-search').left - actions.right,
+                bookGap: actions.left - rect('.fa-book-open').right,
+                center: footer.left + footer.width / 2,
+            };
+        });
+        assert.ok(metrics.gap > 0 && metrics.bookGap > 0, JSON.stringify(metrics));
+        assert.ok(Math.abs(metrics.center - width / 2) < 1);
+    }
+    await page.tap('.fa-up-down-left-right');
+    await page.evaluate(() => {
+        delete visualViewport.height;
+        document.querySelector('#top-settings-holder').style.height = '64px';
+        document.querySelector('aside').style.width = '240px';
+        visualViewport.dispatchEvent(new Event('resize'));
+    });
+    await page.waitForFunction(() => document.querySelector('aside').getBoundingClientRect().top === 64);
+    await checkControls(page);
+    assert.equal((await page.locator(panel).boundingBox()).width, 240);
+    // 底栏主题和竖排侧栏主题不应被当作顶部横栏压扁目录。
+    await page.tap('.fa-rectangle-list');
+    for (const style of [
+        'position:fixed;inset:auto 0 0;height:45px;width:100%',
+        'position:fixed;inset:0 auto 0 0;width:45px;height:100vh',
+    ]) {
+        await page.evaluate(async css => {
+            document.querySelector('#top-settings-holder').style.cssText = css;
+            visualViewport.dispatchEvent(new Event('resize'));
+            await new Promise(requestAnimationFrame);
+        }, style);
+        await page.waitForFunction(() => document.querySelector('aside').getBoundingClientRect().top === 0);
+        const full = await page.locator(panel).boundingBox();
+        assert.equal(full.y, 0);
+        assert.equal(full.height, 390);
+    }
+    console.log('横屏两列布局、无分页底栏居中、最窄浮窗和自定义/底栏/竖栏通过');
+    await finish();
+}
+
+async function tabletBookmark(browser) {
+    const { page, finish, load } = await openFixture(browser, 768, 900);
+    await page.evaluate(key => localStorage.setItem(key, JSON.stringify({
+        entryPos: 'bookmark', bookmarkEdge: 'top', bookmarkOffset: 0.91,
+    })), prefsKey);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await load();
+    await page.addStyleTag({ content: panel + ',' + bookmark + ` {
+        --st-ctoc-safe-top: 24px; --st-ctoc-safe-bottom: 20px;
+        --st-ctoc-safe-left: 40px; --st-ctoc-safe-right: 40px;
+    }` });
+    await page.click(bookmark);
+    await page.waitForSelector(bookmark + '.edge-right');
+    await page.click('#rightNavDrawerIcon');
+    await page.waitForSelector(bookmark + '.edge-top');
+    await page.evaluate(() => document.querySelector('#right-nav-panel').classList.remove('openDrawer'));
+    await page.waitForSelector(bookmark + '.edge-right');
+    for (const width of [1440, 1024]) {
+        await page.setViewportSize({ width, height: 900 });
+        for (const side of ['right', 'left']) {
+            const doc = await page.locator('#sheld').boundingBox();
+            const box = await page.locator(panel).boundingBox();
+            assert.equal(box.y, 0);
+            assert.equal(box.height, 900);
+            assert.ok((await page.locator('.st-ctoc-header').boundingBox()).y >= 24);
+            const foot = await page.locator('.st-ctoc-footer').boundingBox();
+            assert.ok(foot.y + foot.height <= 880);
+            assert.ok(Math.abs(side === 'right' ? box.x - doc.x - doc.width : box.x + box.width - doc.x) < 1);
+            await checkControls(page);
+            await page.click('.fa-table-columns');
+        }
+    }
+    console.log('平板四边安全区、正文边界和原生侧栏书签恢复通过');
     await finish();
 }
 
@@ -278,7 +497,6 @@ async function drawerSwitching(browser, mobile) {
 
 async function positionMemory(browser, embedded) {
     const { page, finish, load } = await openFixture(browser, 1440, 900, embedded);
-    const bookmark = '#st-chapter-toc-bookmark';
     const bounds = () => page.locator(panel).boundingBox();
     await page.click(icon);
     await page.click('.fa-up-down-left-right');
@@ -388,9 +606,15 @@ async function contentAndSearch(browser, embedded) {
     });
     assert.equal(await page.locator('.st-ctoc-flash').count(), 0);
     await page.locator(search).dispatchEvent('compositionend');
+    if (embedded) {
+        await page.evaluate(() => {
+            document.getElementById('chat').scrollTo = () => { throw new TypeError('unsupported instant'); };
+        });
+    }
     await page.press(search, 'Enter');
     await page.waitForSelector('.mes[mesid="12"].st-ctoc-flash');
     assert.equal(await page.locator('#chat').evaluate(el => el.style.getPropertyPriority('scroll-behavior')), 'important');
+    assert.equal(await page.locator('#chat').evaluate(el => el.style.scrollBehavior), 'smooth');
     assert.equal(await page.locator('.mes[mesid="12"]').evaluate(el => Math.round(el.getBoundingClientRect().top -
         el.parentElement.getBoundingClientRect().top)), 10);
     assert.equal(await page.locator('#st-chapter-toc-veil').count(), 0);
@@ -415,7 +639,6 @@ async function entriesAndLifecycle(browser) {
     const { page, finish } = await openFixture(browser, 1440, 900);
     await page.click(icon);
     await page.click('.fa-bookmark');
-    const bookmark = '#st-chapter-toc-bookmark';
     await page.click(bookmark);
     assert.equal(await page.locator(panel).isVisible(), false);
     await page.click(bookmark);
@@ -497,20 +720,45 @@ async function navigation(browser) {
     await finish();
 }
 
-(async () => {
-    const browser = await chromium.launch({ executablePath: process.env.TOC_BROWSER, headless: true });
+async function runGroup(checks) {
+    const browser = process.argv.includes('--webkit')
+        ? await webkit.launch({ headless: true })
+        : await chromium.launch({ executablePath: process.env.TOC_BROWSER, headless: true });
+    console.log(browser.browserType().name(), browser.version());
     try {
+        await checks(browser);
+    } finally {
+        await browser.close();
+    }
+}
+
+(async () => {
+    // 分组释放浏览器进程，避免长对话和多轮视口切换的内存积累。
+    await runGroup(async browser => {
         await benchmark(browser);
+        for (const embedded of [false, true]) await mobileViewport(browser, embedded);
+        await touchPagination(browser);
+    });
+    await runGroup(async browser => {
+        await compactControls(browser);
+        await tabletBookmark(browser);
         for (const mobile of [false, true]) await drawerSwitching(browser, mobile);
+    });
+    await runGroup(async browser => {
         for (const embedded of [false, true]) await positionMemory(browser, embedded);
-        for (const [w, h, embedded] of [[1440, 900], [1024, 768], [1000, 700], [320, 568, true], [844, 390, true], [390, 844]]) {
-            await layout(browser, w, h, embedded);
-        }
+        await layout(browser, 1440, 900);
+        await layout(browser, 1024, 768);
+    });
+    await runGroup(async browser => {
+        await layout(browser, 1000, 700);
+        await layout(browser, 320, 568, true);
+        await layout(browser, 844, 390, true);
+        await layout(browser, 390, 844);
+    });
+    await runGroup(async browser => {
         await contentAndSearch(browser, false);
         await contentAndSearch(browser, true);
         await entriesAndLifecycle(browser);
         await navigation(browser);
-    } finally {
-        await browser.close();
-    }
+    });
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -11,8 +11,12 @@ $outPath = Join-Path $root 'st-chapter-toc.jsr.json'
 $manifest = [System.IO.File]::ReadAllText($manifestPath, $utf8) | ConvertFrom-Json
 
 $scriptId = 'a8e5d4c2-7f19-4b3e-9a61-5c20d8e4b701'
-$headerText = "// 由 build-jsr.ps1 自动生成（来源：style.css + index.js）`n// 兼容 JS-Slash-Runner (酒馆助手) 脚本库，导入后请手动开启脚本开关。"
-$infoText = "小说式章节目录跳转插件（v$($manifest.version)）。支持顶栏、边缘书签、输入框上方快捷栏三种入口。手机端可全宽覆盖预设或角色栏，桌面端可左右停靠，关闭同侧原生栏后自动恢复目录。悬浮窗记忆位置和尺寸，跟随主题和气泡样式。支持 Markdown 标题与引用、末段预览、全文检索高亮、U/C/# 筛选、超 2100 楼分页（700/页）及淡入淡出跳转。"
+# 复用 index.js 顶部介绍，脚本头和酒馆助手说明栏均使用清单版本。
+$js = [System.IO.File]::ReadAllText($jsPath, $utf8)
+$intro = [regex]::Match($js, '\A(?:// [^\r\n]*\r?\n)+').Value
+if (-not $intro) { throw 'index.js 缺少脚本介绍注释。' }
+$headerText = $intro.TrimEnd().Replace("`r`n", "`n") -replace '(?m)^// 版本：.*$', "// 版本：$($manifest.version)"
+$infoText = $headerText -replace '(?m)^// ', ''
 
 # 安全检查（两条路径共用）：防止内联进 JS-Slash-Runner 的 <script type="module"> 时触发 HTML5 脚本状态机
 # （<!-- + <script 会进入双转义态导致 </script> 无法闭合），并确保保留 pagehide 清理钩子
@@ -28,12 +32,12 @@ if (Get-Command node -ErrorAction SilentlyContinue) {
     $nodeCode = @'
 const fs = require('fs');
 const vm = require('vm');
-const [manifestPath, cssPath, jsPath, outPath, headerB64, infoB64, msgB64, scriptId] = process.argv.slice(2);
+const [manifestPath, cssPath, jsPath, outPath, headerB64, infoB64, msgB64, scriptId, introLength] = process.argv.slice(2);
 const b64 = (s) => Buffer.from(s, 'base64').toString('utf8');
 const [dangerMsg, hookMsg] = b64(msgB64).split('\n');
 const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
 const css = fs.readFileSync(cssPath, 'utf8');
-const js = fs.readFileSync(jsPath, 'utf8');
+const js = fs.readFileSync(jsPath, 'utf8').slice(Number(introLength));
 
 function minifyCss(src) {
   return src
@@ -151,7 +155,7 @@ const scriptObj = {
 };
 fs.writeFileSync(outPath, JSON.stringify(scriptObj, null, 2), 'utf8');
 '@
-    $nodeCode | node - $manifestPath $cssPath $jsPath $outPath $headerB64 $infoB64 $msgB64 $scriptId
+    $nodeCode | node - $manifestPath $cssPath $jsPath $outPath $headerB64 $infoB64 $msgB64 $scriptId $intro.Length
     if ($LASTEXITCODE -ne 0) {
         throw "Node 打包失败 (exit $LASTEXITCODE)"
     }
@@ -159,7 +163,7 @@ fs.writeFileSync(outPath, JSON.stringify(scriptObj, null, 2), 'utf8');
     # 无 Node 环境时回退纯 PowerShell（不压缩），显式校验输出为 JSON 字符串字面量
     Write-Warning '未检测到 Node，按未压缩原文打包。'
     $css = [System.IO.File]::ReadAllText($cssPath, $utf8)
-    $js = [System.IO.File]::ReadAllText($jsPath, $utf8)
+    $js = $js.Substring($intro.Length)
     $cssJson = [string]($css | ConvertTo-Json -Compress)
     if (-not $cssJson.StartsWith('"')) {
         throw "CSS 序列化异常：期望 JSON 字符串字面量，实际开头为 $($cssJson.Substring(0, [Math]::Min(20, $cssJson.Length)))"

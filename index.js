@@ -1,3 +1,9 @@
+// 此脚本工具免费发布于Discord服务器，使用 Ver 4.13.1 JS-Slash-Runner 酒馆助手 导入。请勿商用。
+// 作者：CLOVE@njqxe3a 和 GPT/GEMINI
+// 酒馆版本：SillyTavern 1.19.1 'release' (72aa6b3e6)
+// 版本：1.2.7
+// 说明：楼层章节目录式预览工具，内含搜索跳转等功能。支持顶栏、边缘书签、输入快捷栏三种入口。页面跟随主题与气泡样式。
+
 (() => {
     'use strict';
 
@@ -18,8 +24,6 @@
     const VALID_ENTRY_POS = ['topbar', 'bookmark', 'quickbar'];
     const VALID_BOOKMARK_EDGES = ['top', 'bottom', 'left', 'right'];
     const VALID_ROLE_FILTERS = ['all', 'user', 'char'];
-    const PAGE_THRESHOLD = 2100;
-    const PAGE_SIZE = 700;
     const DEFAULT_PREFS = {
         mode: 'right',
         lastDockSide: 'right',
@@ -38,6 +42,10 @@
     const hostWin = resolveHostWindow();
     const hostDoc = hostWin.document;
     const narrowScreen = hostWin.matchMedia('(max-width: 1000px)');
+    // 按主要输入设备选择分页参数，旋转或分屏时不改变页码含义。
+    const touch = hostWin.matchMedia('(pointer: coarse)').matches;
+    const PAGE_THRESHOLD = touch ? 1000 : 2100;
+    const PAGE_SIZE = touch ? 350 : 700;
     const isEmbeddedIframe = hostWin !== window;
 
     // 读取构建包装器传递的 CSS（读取后立刻清除，待清理完旧实例后再注入，避免旧 teardown 删掉新样式）
@@ -117,6 +125,11 @@
     let renderedRangeEnd = 0;
     let resizeRaf = null;
     let windowResizePending = false;
+    let lastWindowWidth = hostWin.innerWidth;
+    let safeBounds = { left: 0, top: 0, width: hostWin.innerWidth, height: hostWin.innerHeight };
+    let barGap = 0;
+    let bookmarkWidth = 0;
+    let bookmarkHeight = 0;
     // 主题样式采样状态：面板背景 / 选中配色仅在打开、切换聊天、缩放、手动刷新时重采；气泡在采到对应角色楼层前持续重试
     let themeDirty = true;
     const themeSynced = { user: false, bot: false, selection: false };
@@ -332,7 +345,7 @@
         return null;
     }
 
-    function setThemeVar(name, value) {
+    function setPanelVar(name, value) {
         const prop = `--st-ctoc-${name}`;
         if (panelEl.style.getPropertyValue(prop) !== value) panelEl.style.setProperty(prop, value);
     }
@@ -355,7 +368,7 @@
         const matched = pickSurfaceBg(preferred.map(readComputed));
         const image = hasBgImage(matched);
         const color = isVisibleColor(matched?.color) ? matched.color : '';
-        setThemeVar('fg', color);
+        setPanelVar('fg', color);
         for (const target of [panelEl, bookmarkEl]) {
             if (!target) continue;
             const style = target.style;
@@ -391,7 +404,7 @@
 
         const mesEl = hostDoc.querySelector(`#chat .mes[is_user="${isUser}"]:not(.smallSysMes)`);
         if (!mesEl) {
-            for (const name of BUBBLE_VAR_NAMES) setThemeVar(`${prefix}-${name}`, '');
+            for (const name of BUBBLE_VAR_NAMES) setPanelVar(`${prefix}-${name}`, '');
             return false;
         }
 
@@ -424,7 +437,7 @@
         const fgStyles = mesPara ? [readComputed(mesPara), ...layerStyles] : layerStyles;
         vars.fg = fgStyles.find(cs => isVisibleColor(cs?.color))?.color;
         // 避免先清空再写回继承变量，导致整个目录重复计算样式。
-        for (const name of BUBBLE_VAR_NAMES) setThemeVar(`${prefix}-${name}`, vars[name] || '');
+        for (const name of BUBBLE_VAR_NAMES) setPanelVar(`${prefix}-${name}`, vars[name] || '');
         return true;
     }
 
@@ -443,8 +456,8 @@
         try {
             const sel = hostWin.getComputedStyle(probe, '::selection');
             const hasBg = isVisibleColor(sel?.backgroundColor);
-            setThemeVar('mark-bg', hasBg ? sel.backgroundColor : '');
-            setThemeVar('mark-fg', hasBg && isVisibleColor(sel?.color) ? sel.color : '');
+            setPanelVar('mark-bg', hasBg ? sel.backgroundColor : '');
+            setPanelVar('mark-fg', hasBg && isVisibleColor(sel?.color) ? sel.color : '');
         } catch (_) {
             // 不支持伪元素样式探测时自动回退 CSS Highlight/HighlightText
         }
@@ -1032,35 +1045,57 @@
         }
     }
 
+    function setPosition(el, x, y) {
+        const left = `${Math.round(x)}px`;
+        const top = `${Math.round(y)}px`;
+        if (el.style.left !== left) el.style.left = left;
+        if (el.style.top !== top) el.style.top = top;
+    }
+
     function applyBookmarkPosition() {
-        if (!bookmarkEl) return;
-        const edge = VALID_BOOKMARK_EDGES.includes(prefs.bookmarkEdge) ? prefs.bookmarkEdge : 'right';
-        const ratio = clamp(Number.isFinite(prefs.bookmarkOffset) ? prefs.bookmarkOffset : 0.42, 0.04, 0.96);
-        const vw = hostWin.innerWidth || 1280;
-        const vh = hostWin.innerHeight || 720;
-
-        bookmarkEl.classList.remove('edge-top', 'edge-bottom', 'edge-left', 'edge-right');
-        bookmarkEl.classList.add(`edge-${edge}`);
-        bookmarkEl.style.left = '';
-        bookmarkEl.style.right = '';
-        bookmarkEl.style.top = '';
-        bookmarkEl.style.bottom = '';
-
-        const isHorizontal = edge === 'top' || edge === 'bottom';
-        const bw = bookmarkEl.offsetWidth || (isHorizontal ? 46 : 28);
-        const bh = bookmarkEl.offsetHeight || (isHorizontal ? 26 : 44);
-
-        if (isHorizontal) {
-            const left = Math.round(clamp(ratio * vw - bw / 2, 6, Math.max(6, vw - bw - 6)));
-            bookmarkEl.style.left = `${left}px`;
-            if (edge === 'top') bookmarkEl.style.top = '0px';
-            else bookmarkEl.style.bottom = '0px';
-        } else {
-            const top = Math.round(clamp(ratio * vh - bh / 2, 6, Math.max(6, vh - bh - 6)));
-            bookmarkEl.style.top = `${top}px`;
-            if (edge === 'left') bookmarkEl.style.left = '0px';
-            else bookmarkEl.style.right = '0px';
+        if (!bookmarkEl?.isConnected || isBookmarkDragging) return;
+        const { left, top, width, height } = safeBounds;
+        const ratio = prefs.bookmarkOffset;
+        let edge = prefs.bookmarkEdge;
+        // 目录展开时，贴在目录一侧的书签暂时避开操作栏，收起后恢复原边和比例。
+        let minY = top + 6;
+        let maxY = top + height - 6;
+        if (isOpen && !coveringDrawerObserver && prefs.mode !== 'float') {
+            if (edge === 'bottom' || edge === 'top') {
+                const panel = panelEl.getBoundingClientRect();
+                const center = left + ratio * width;
+                if (center + 23 >= panel.left && center - 23 <= panel.right) {
+                    edge = narrowScreen.matches ? (ratio < 0.5 ? 'left' : 'right') : prefs.mode;
+                }
+            }
+            if (narrowScreen.matches || edge === prefs.mode) {
+                const list = listEl.getBoundingClientRect();
+                minY = Math.max(minY, list.top);
+                maxY = Math.min(maxY, list.bottom);
+            }
         }
+        if (!bookmarkEl.classList.contains(`edge-${edge}`)) {
+            bookmarkEl.classList.remove('edge-top', 'edge-bottom', 'edge-left', 'edge-right');
+            bookmarkEl.classList.add(`edge-${edge}`);
+            bookmarkWidth = 0;
+        }
+        if (!bookmarkWidth) {
+            bookmarkWidth = bookmarkEl.offsetWidth;
+            bookmarkHeight = bookmarkEl.offsetHeight;
+        }
+        const bw = bookmarkWidth;
+        const bh = bookmarkHeight;
+        // 极矮视口下优先保留关闭按钮和翻页栏，收起后恢复书签。
+        const cramped = isOpen && !coveringDrawerObserver && prefs.mode !== 'float' &&
+            (edge === 'left' || edge === 'right') && maxY - minY < bh;
+        const visibility = cramped ? 'hidden' : '';
+        if (bookmarkEl.style.visibility !== visibility) bookmarkEl.style.visibility = visibility;
+        if (cramped) return;
+        const x = edge === 'left' ? left : edge === 'right' ? left + width - bw
+            : clamp(left + ratio * width - bw / 2, left + 6, left + width - bw - 6);
+        const y = edge === 'top' ? top : edge === 'bottom' ? top + height - bh
+            : clamp(top + ratio * height - bh / 2, minY, maxY - bh);
+        setPosition(bookmarkEl, x, y);
     }
 
     function bindBookmarkDrag(btn) {
@@ -1068,6 +1103,7 @@
         let startY = 0;
         let origLeft = 0;
         let origTop = 0;
+        let dragWidth, dragHeight;
         let moved = false;
         let suppressClickUntil = 0;
         let activePointerId = null;
@@ -1082,7 +1118,7 @@
         });
 
         addDomListener(btn, 'pointerdown', (e) => {
-            if (e.button !== 0 && e.pointerType === 'mouse') return;
+            if (activePointerId !== null || (e.button !== 0 && e.pointerType === 'mouse')) return;
             const rect = btn.getBoundingClientRect();
             activePointerId = e.pointerId;
             startX = e.clientX;
@@ -1107,18 +1143,13 @@
                 isBookmarkDragging = true;
                 btn.classList.add('is-dragging');
                 btn.classList.remove('edge-top', 'edge-bottom', 'edge-left', 'edge-right');
-                btn.style.right = 'auto';
-                btn.style.bottom = 'auto';
+                dragWidth = btn.offsetWidth;
+                dragHeight = btn.offsetHeight;
             }
-            const vw = hostWin.innerWidth || 1280;
-            const vh = hostWin.innerHeight || 720;
-            const rect = btn.getBoundingClientRect();
-            const bw = rect.width || 32;
-            const bh = rect.height || 32;
-            const nextLeft = clamp(origLeft + dx, 0, Math.max(0, vw - bw));
-            const nextTop = clamp(origTop + dy, 0, Math.max(0, vh - bh));
-            btn.style.left = `${Math.round(nextLeft)}px`;
-            btn.style.top = `${Math.round(nextTop)}px`;
+            const { left, top, width, height } = safeBounds;
+            const nextLeft = clamp(origLeft + dx, left, left + width - dragWidth);
+            const nextTop = clamp(origTop + dy, top, top + height - dragHeight);
+            setPosition(btn, nextLeft, nextTop);
         });
 
         function finishDrag(e) {
@@ -1130,12 +1161,15 @@
 
             isBookmarkDragging = false;
             suppressClickUntil = Date.now() + 120;
-            const vw = hostWin.innerWidth || 1280;
-            const vh = hostWin.innerHeight || 720;
+            const { left, top, width: vw, height: vh } = safeBounds;
             const rect = btn.getBoundingClientRect();
-            const cx = rect.left + rect.width / 2;
-            const cy = rect.top + rect.height / 2;
+            const cx = rect.left + rect.width / 2 - left;
+            const cy = rect.top + rect.height / 2 - top;
             btn.classList.remove('is-dragging');
+            if (e.type === 'pointercancel') {
+                applyBookmarkPosition();
+                return;
+            }
 
             const distances = [
                 ['left', cx],
@@ -1182,7 +1216,7 @@
                 hostDoc.body.appendChild(bookmarkEl);
             }
             syncPanelSurfaceStyles();
-            applyBookmarkPosition();
+            syncViewport();
         } else if (prefs.entryPos === 'quickbar') {
             bookmarkEl?.remove();
             syncQuickEntry();
@@ -1371,7 +1405,7 @@
         });
         panelEl.appendChild(listEl);
 
-        // 超过 2100 条结果时才显示的紧凑翻页栏（每页 700 条，搜索/筛选页码独立隔离）
+        // 搜索/筛选和普通浏览的页码独立保存。
         pagerEl = el('div', 'st-ctoc-pager');
         pagePrevBtn = makeIconButton('fa-solid fa-chevron-left', '上一页', () => goToPage(getActivePageIndex() - 1));
         pageSelectEl = el('select', 'st-ctoc-page-select');
@@ -1461,6 +1495,8 @@
         addDomListener(narrowScreen, 'change', syncDockControls);
         addDomListener(hostWin, 'pagehide', flushFloatResize);
         addDomListener(hostWin, 'resize', scheduleViewportSync);
+        addDomListener(hostWin, 'pageshow', scheduleViewportSync);
+        addDomListener(hostWin, 'orientationchange', scheduleViewportSync);
         addDomListener(hostWin.visualViewport, 'resize', scheduleViewportSync);
         addDomListener(hostWin.visualViewport, 'scroll', scheduleViewportSync, { passive: true });
 
@@ -1485,45 +1521,74 @@
     }
 
     // 软件键盘可能只缩小可视视口。双指缩放时仍由浏览器控制页面平移。
-    function visibleViewport() {
+    function syncViewport() {
         const vv = hostWin.visualViewport;
         const useVisual = vv && Math.abs(vv.scale - 1) < 0.01 && vv.height > 0;
-        return {
-            width: hostWin.innerWidth,
-            height: useVisual ? Math.floor(vv.height) : hostWin.innerHeight,
-            top: useVisual ? Math.ceil(vv.offsetTop) : 0,
-        };
-    }
-
-    function syncViewport() {
-        const { top, height } = visibleViewport();
-        panelEl.style.setProperty('--st-ctoc-view-top', `${top}px`);
-        panelEl.style.setProperty('--st-ctoc-view-height', `${height}px`);
-        if (prefs.mode === 'float' && !isDragging) applyFloatBounds();
+        const height = useVisual ? Math.floor(vv.height) : hostWin.innerHeight;
+        const top = useVisual ? Math.ceil(vv.offsetTop) : 0;
+        const bookmark = prefs.entryPos === 'bookmark';
+        const floating = isOpen && prefs.mode === 'float';
+        const visible = isOpen && !coveringDrawerObserver;
+        const cs = readComputed(visible ? panelEl : bookmarkEl);
+        const inset = side => Math.ceil(parseFloat(cs?.getPropertyValue(`--st-ctoc-safe-${side}`)) || 0);
+        const safeTop = inset('top');
+        // 键盘上方无需再次预留 Home 条。排除缩放、单纯聚焦和小幅地址栏变化。
+        const active = hostDoc.activeElement;
+        const keyboard = useVisual && hostWin.innerHeight - height > Math.max(80, hostWin.innerHeight * 0.15) &&
+            (active?.isContentEditable || active?.matches('textarea, input:not([type=button], [type=checkbox], [type=radio], [type=range])'));
+        const safeHeight = Math.max(1, height - safeTop - (keyboard ? 0 : inset('bottom')));
+        if (bookmark || floating) {
+            const left = inset('left');
+            safeBounds = {
+                left, top: top + safeTop,
+                width: Math.max(1, hostWin.innerWidth - left - inset('right')),
+                height: safeHeight,
+            };
+        }
+        if (visible) {
+            // 主题可以单独移动按钮栏，背景 #top-bar 的尺寸和位置不一定跟随。
+            const bar = narrowScreen.matches ? getTopBarHolder() : null;
+            const barRect = bar?.getBoundingClientRect();
+            const isTopBar = Boolean(
+                barRect && barRect.height > 0 && barRect.width > barRect.height &&
+                barRect.top <= top + safeTop + 24 &&
+                barRect.bottom - top - safeTop <= 120,
+            );
+            barGap = isTopBar ? clamp(Math.ceil(barRect.bottom) - top - safeTop, 0, safeHeight - 1) : 0;
+            setPanelVar('bar-gap', `${barGap}px`);
+            setPanelVar('view-top', `${top}px`);
+            setPanelVar('view-height', `${height}px`);
+            panelEl.classList.toggle('st-ctoc-keyboard', Boolean(keyboard));
+            panelEl.classList.toggle('st-ctoc-compact', safeHeight < 340 && (touch || narrowScreen.matches));
+            if (floating && !isDragging) applyFloatBounds();
+        }
+        if (bookmark) applyBookmarkPosition();
     }
 
     function scheduleViewportSync(event) {
-        if (event.currentTarget === hostWin) windowResizePending = true;
-        if (resizeRaf !== null || (!isOpen && !windowResizePending)) return;
+        if (event.currentTarget === hostWin && hostWin.innerWidth !== lastWindowWidth) {
+            lastWindowWidth = hostWin.innerWidth;
+            windowResizePending = true;
+        }
+        if (resizeRaf !== null || (!isOpen && !windowResizePending && prefs.entryPos !== 'bookmark')) return;
         resizeRaf = hostWin.requestAnimationFrame(() => {
             resizeRaf = null;
             if (disposed) return;
             if (windowResizePending) {
                 windowResizePending = false;
+                bookmarkWidth = 0;
                 if (prefs.entryPos === 'topbar') syncTopIconMetrics();
-                if (prefs.entryPos === 'bookmark' && !isBookmarkDragging) applyBookmarkPosition();
                 if (isOpen) syncThemeStyles({ force: true });
             }
-            if (isOpen) syncViewport();
+            if (isOpen || prefs.entryPos === 'bookmark') syncViewport();
         });
     }
 
     function placeFloat(x, y, rect) {
-        const { width, height, top } = visibleViewport();
-        const left = clamp(Math.round(x), 0, Math.max(0, Math.floor(width - rect.width)));
-        const nextTop = clamp(Math.round(y), top, Math.max(top, Math.floor(top + height - rect.height)));
-        panelEl.style.left = `${left}px`;
-        panelEl.style.top = `${nextTop}px`;
+        const { left: minX, width, height, top } = safeBounds;
+        const left = clamp(Math.round(x), minX, Math.floor(minX + width - rect.width));
+        const nextTop = clamp(Math.round(y), top + barGap, Math.floor(top + height - rect.height));
+        setPosition(panelEl, left, nextTop);
     }
 
     function bindFloatDrag(handle) {
@@ -1566,8 +1631,8 @@
             activePointerId = null;
             panelEl.classList.remove('st-ctoc-dragging');
             if (moved && e.type !== 'pointercancel') {
-                prefs.x = parseFloat(panelEl.style.left);
-                prefs.y = parseFloat(panelEl.style.top) - visibleViewport().top;
+                prefs.x = parseFloat(panelEl.style.left) - safeBounds.left;
+                prefs.y = parseFloat(panelEl.style.top) - safeBounds.top;
                 savePrefs();
             }
             syncViewport();
@@ -1594,8 +1659,8 @@
         placeFloat(rect.left, rect.top, rect);
         prefs.width = w;
         prefs.height = h;
-        prefs.x = parseFloat(panelEl.style.left);
-        prefs.y = parseFloat(panelEl.style.top) - visibleViewport().top;
+        prefs.x = parseFloat(panelEl.style.left) - safeBounds.left;
+        prefs.y = parseFloat(panelEl.style.top) - safeBounds.top;
         clearTimeout(resizeSaveTimer);
         resizeSaveTimer = setTimeout(savePrefs, 220);
     }
@@ -1609,10 +1674,10 @@
     function applyFloatBounds() {
         if (!isOpen) return;
         const rect = panelEl.getBoundingClientRect();
-        const { width, height, top } = visibleViewport();
+        const { left, width, height, top } = safeBounds;
         const defaultLeft = Math.max(6, width - rect.width - 24);
         const defaultTop = clamp(56, 6, Math.max(6, height - rect.height - 6));
-        placeFloat(prefs.x ?? defaultLeft, top + (prefs.y ?? defaultTop), rect);
+        placeFloat(left + (prefs.x ?? defaultLeft), top + (prefs.y ?? defaultTop), rect);
     }
 
     function clearFloatInlineStyles() {
@@ -1632,6 +1697,7 @@
             wasHidden = hidden;
         });
         syncPanelVisibility();
+        if (prefs.entryPos === 'bookmark') applyBookmarkPosition();
         coveringDrawerObserver.observe(drawer, { attributeFilter: ['class', 'style', 'hidden'] });
         coveringDrawerObserver.observe(drawer.parentElement, { childList: true });
     }
@@ -1644,6 +1710,7 @@
     function restoreDockedPanel() {
         stopWatchingDrawer();
         syncPanelVisibility();
+        syncViewport();
     }
 
     function syncDockControls() {
@@ -1676,11 +1743,11 @@
         if (prefs.mode === 'float') {
             panelEl.style.width = `${prefs.width}px`;
             panelEl.style.height = `${prefs.height}px`;
-            applyFloatBounds();
         } else {
             clearFloatInlineStyles();
         }
 
+        if (isOpen) syncViewport();
         if (isOpen || prefs.entryPos === 'bookmark') {
             syncPanelSurfaceStyles();
         }
@@ -1734,6 +1801,7 @@
             scrollTocToActive({ ensurePage: false });
         } else {
             detachChatScrollListener();
+            if (prefs.entryPos === 'bookmark') syncViewport();
             commitSearch();
             lastMatches = [];
             // 面板关闭且未在搜索时释放全文检索字符串缓存，降低超长对话空闲内存占用
@@ -1885,7 +1953,7 @@
             if (idx > 0) lastMatches.unshift(lastMatches.splice(idx, 1)[0]);
         }
 
-        // 首次进入或重开 >2100 楼对话时，提前定位至当前阅读楼层所在页，避免先渲染旧页再切页的双重构建
+        // 首次进入或重开长对话时直接构建阅读位置所在页。
         if (!isFilteredView() && lastMatches.length > PAGE_THRESHOLD && (!browsePageInitialized || ensureActivePage)) {
             const totalPages = Math.ceil(lastMatches.length / PAGE_SIZE);
             const activeIdx = activeMesId !== null ? findMatchIndexByMesId(activeMesId) : -1;
@@ -2000,7 +2068,11 @@
 
         renderedRangeStart = startIdx;
         renderedRangeEnd = endIdx;
+        const pagerChanged = isPaginated !== pagerEl.classList.contains('is-visible');
         syncPagerUI(isPaginated, activePage, totalPages);
+        if (pagerChanged && prefs.entryPos === 'bookmark' && prefs.mode !== 'float') {
+            applyBookmarkPosition();
+        }
 
         const numericTarget = numericQuery();
         const showTail = !queryLower && prefs.showTail;
@@ -2370,7 +2442,20 @@
             const scrollTop = Math.max(0, elRect.top - chatRect.top + chatEl.scrollTop - 10);
             suppressScrollSyncUntil = Date.now() + 240;
             // 仅本次定位使用瞬时滚动，保留宿主原有的滚动样式与优先级。
-            chatEl.scrollTo({ top: scrollTop, behavior: 'instant' });
+            try {
+                chatEl.scrollTo({ top: scrollTop, behavior: 'instant' });
+            } catch (_) {
+                // 旧滚动实现可能拒绝 instant。临时覆盖宿主的 smooth，原样还原行内优先级。
+                const style = chatEl.style;
+                const value = style.getPropertyValue('scroll-behavior');
+                const priority = style.getPropertyPriority('scroll-behavior');
+                try {
+                    style.setProperty('scroll-behavior', 'auto', 'important');
+                    chatEl.scrollTop = scrollTop;
+                } finally {
+                    style.setProperty('scroll-behavior', value, priority);
+                }
+            }
 
             activeMesId = mesid;
             if (isFilteredView()) {

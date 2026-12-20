@@ -13,6 +13,7 @@
         --SmartThemeEmColor: #bdbbc8;
     }
     body { margin: 0; font: 16px system-ui; background: #14161c; color: #ececf0; }
+    #top-bar { position: absolute; inset: 0 0 auto; height: 45px; pointer-events: none; }
     #top-settings-holder { display: flex; justify-content: center; height: 45px; }
     .drawer-icon { display: grid; place-items: center; width: 40px; height: 40px; }
     #sheld { margin: auto; width: var(--sheldWidth); }
@@ -40,6 +41,8 @@
     .fa-chevron-left::before { content: '‹'; }
     .fa-chevron-right::before { content: '›'; }
 </style>
+<!-- 宿主的顶栏背景与按钮栏是两个独立节点，主题可以分别调整。 -->
+<div id="top-bar"></div>
 <div id="top-settings-holder">
     <div><div class="drawer-icon" id="leftNavDrawerIcon">◧</div></div>
     <div><div class="drawer-icon" id="rightNavDrawerIcon">◨</div></div>

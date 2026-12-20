@@ -19,6 +19,15 @@ body.st-ctoc-replace-right #right-nav-panel {
     transform-origin: center;
 }
 
+/* 面板隐藏时直接从可见书签读取环境变量。 */
+#st-chapter-toc-panel,
+#st-chapter-toc-bookmark {
+    --st-ctoc-safe-top: env(safe-area-inset-top, 0px);
+    --st-ctoc-safe-right: env(safe-area-inset-right, 0px);
+    --st-ctoc-safe-bottom: env(safe-area-inset-bottom, 0px);
+    --st-ctoc-safe-left: env(safe-area-inset-left, 0px);
+}
+
 /* 入口 2：可拖动并贴靠上下左右视口边缘的小型书签按钮 */
 #st-chapter-toc-bookmark {
     position: fixed;
@@ -53,6 +62,8 @@ body.st-ctoc-replace-right #right-nav-panel {
 }
 
 #st-chapter-toc-bookmark.is-open {
+    /* 与浮窗重叠时优先保证标题栏和关闭按钮可操作。 */
+    z-index: 3019;
     opacity: 1;
     color: var(--SmartThemeQuoteColor, rgb(225, 138, 36));
     border-color: var(--SmartThemeQuoteColor, rgb(225, 138, 36));
@@ -87,6 +98,7 @@ body.st-ctoc-replace-right #right-nav-panel {
 }
 
 #st-chapter-toc-bookmark.is-dragging {
+    z-index: 3025;
     width: 34px;
     height: 34px;
     border-radius: 10px;
@@ -147,7 +159,11 @@ body.st-ctoc-replace-right #right-nav-panel {
     --st-ctoc-control: 28px;
     --st-ctoc-view-height: 100vh;
     --st-ctoc-view-top: 0px;
-    --st-ctoc-float-max: calc(var(--st-ctoc-view-height) - 12px);
+    --st-ctoc-bottom: var(--st-ctoc-safe-bottom);
+    --st-ctoc-bar-gap: 0px;
+    --st-ctoc-safe-height: calc(var(--st-ctoc-view-height) - var(--st-ctoc-safe-top) - var(--st-ctoc-bottom));
+    --st-ctoc-float-width: calc(100vw - var(--st-ctoc-safe-left) - var(--st-ctoc-safe-right) - 12px);
+    --st-ctoc-float-max: calc(var(--st-ctoc-safe-height) - 12px);
 
     /* 对话气泡变量（默认对齐酒馆原生用户/角色消息底色，运行时镜像 #chat 实际气泡样式）
        bg-image / bg-size / bg-position / bg-repeat / bg-origin / bg-clip / backdrop / shadow 未定义时
@@ -185,11 +201,15 @@ body.st-ctoc-replace-right #right-nav-panel {
     display: flex;
 }
 
+#st-chapter-toc-panel.st-ctoc-keyboard { --st-ctoc-bottom: 0px; }
+
 /* 左右停靠替换模式：与中间正文栏无缝衔接，无阴影、无细线、无圆角间隔 */
 #st-chapter-toc-panel.st-ctoc-mode-left,
 #st-chapter-toc-panel.st-ctoc-mode-right {
     top: var(--st-ctoc-view-top);
     height: var(--st-ctoc-view-height);
+    padding-top: var(--st-ctoc-safe-top);
+    padding-bottom: var(--st-ctoc-bottom);
     width: calc((100vw - var(--sheldWidth, 50vw)) / 2);
     width: calc((100dvw - var(--sheldWidth, 50vw)) / 2);
     min-width: 240px;
@@ -199,11 +219,13 @@ body.st-ctoc-replace-right #right-nav-panel {
 
 #st-chapter-toc-panel.st-ctoc-mode-left {
     left: 0;
+    padding-left: var(--st-ctoc-safe-left);
     right: auto;
 }
 
 #st-chapter-toc-panel.st-ctoc-mode-right {
     right: 0;
+    padding-right: var(--st-ctoc-safe-right);
     left: auto;
 }
 
@@ -211,9 +233,9 @@ body.st-ctoc-replace-right #right-nav-panel {
 #st-chapter-toc-panel.st-ctoc-mode-float {
     width: 340px;
     height: 520px;
-    min-width: min(240px, 100vw - 12px);
+    min-width: min(240px, var(--st-ctoc-float-width));
     min-height: min(220px, var(--st-ctoc-float-max));
-    max-width: calc(100vw - 12px);
+    max-width: var(--st-ctoc-float-width);
     max-height: var(--st-ctoc-float-max);
     border: 1px solid var(--st-ctoc-border);
     border-radius: 10px;
@@ -224,6 +246,8 @@ body.st-ctoc-replace-right #right-nav-panel {
 
 /* 顶栏 */
 .st-ctoc-header {
+    container-type: inline-size;
+    min-width: 0;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -619,7 +643,7 @@ body.st-ctoc-replace-right #right-nav-panel {
     font-size: 0.9em;
 }
 
-/* 超过 2100 条时才显示的紧凑翻页栏（每页 700 条） */
+/* 超过当前设备分页阈值时显示 */
 .st-ctoc-pager {
     display: none;
     align-items: center;
@@ -753,6 +777,19 @@ body.st-ctoc-replace-right #right-nav-panel {
     .st-ctoc-actions .st-ctoc-btn { font-size: 1.08em; }
     .st-ctoc-filter-btn { font-size: 0.95em; }
     .st-ctoc-search { font-size: 16px !important; }
+    @container (min-width: 240px) {
+        .st-ctoc-actions .st-ctoc-btn:last-child { min-width: var(--st-ctoc-control); }
+    }
+    /* 只向屏内扩大命中区域，目录展开时不遮住相邻控件。 */
+    #st-chapter-toc-bookmark:not(.is-open, .is-dragging)::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+    }
+    #st-chapter-toc-bookmark.edge-left:not(.is-open)::after { right: -12px; }
+    #st-chapter-toc-bookmark.edge-right:not(.is-open)::after { left: -12px; }
+    #st-chapter-toc-bookmark.edge-top:not(.is-open)::after { bottom: -14px; }
+    #st-chapter-toc-bookmark.edge-bottom:not(.is-open)::after { top: -14px; }
     .st-ctoc-footer { font-size: 0.86em; }
     #st-chapter-toc-qr-btn { min-height: 32px; }
 
@@ -769,25 +806,69 @@ body.st-ctoc-replace-right #right-nav-panel {
     }
 }
 
+/* 小尺寸平板横屏时允许侧栏在原有 240px 下限内再收窄少许。 */
+@media (pointer: coarse) and (min-width: 1001px) {
+    #st-chapter-toc-panel.st-ctoc-mode-left,
+    #st-chapter-toc-panel.st-ctoc-mode-right { min-width: 220px; }
+}
+
+/* 平板侧栏扣去外侧安全边距后，优先保留操作按钮。 */
+@container (max-width: 214px) {
+    .st-ctoc-title-wrap, .st-ctoc-actions .st-ctoc-sep { display: none; }
+    .st-ctoc-actions { flex: 1; gap: 0; }
+    .st-ctoc-actions .st-ctoc-btn { width: calc(100% / 7); }
+    .st-ctoc-footer { flex-wrap: wrap; justify-content: center; gap: 2px; }
+}
+
 /* 移动端/窄屏适配：对齐 SillyTavern mobile-styles.css */
 @media screen and (max-width: 1000px) {
     #st-chapter-toc-panel.st-ctoc-mode-left,
     #st-chapter-toc-panel.st-ctoc-mode-right {
-        top: calc(var(--st-ctoc-view-top) + var(--topBarBlockSize, 45px));
+        --st-ctoc-dock-top: calc(var(--st-ctoc-safe-top) + var(--st-ctoc-bar-gap));
+        top: calc(var(--st-ctoc-view-top) + var(--st-ctoc-dock-top));
         left: 0;
         right: 0;
         width: 100vw;
         width: 100dvw;
         min-width: 0;
         max-width: 100vw;
-        height: calc(var(--st-ctoc-view-height) - var(--topBarBlockSize, 45px));
-        padding: 0 env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+        height: calc(var(--st-ctoc-view-height) - var(--st-ctoc-dock-top));
+        padding: 0 var(--st-ctoc-safe-right) var(--st-ctoc-bottom) var(--st-ctoc-safe-left);
         z-index: 3004;
     }
 
     #st-chapter-toc-panel.st-ctoc-mode-float {
-        --st-ctoc-float-max: calc(var(--st-ctoc-view-height) - var(--topBarBlockSize, 45px) - 8px);
+        --st-ctoc-float-max: calc(var(--st-ctoc-safe-height) - var(--st-ctoc-bar-gap) - 8px);
     }
+}
+
+/* 横屏软键盘只改变可视视口时，优先保留搜索框和可滚动的结果。 */
+#st-chapter-toc-panel.st-ctoc-compact {
+    --st-ctoc-control: 32px;
+}
+
+#st-chapter-toc-panel.st-ctoc-compact :is(.st-ctoc-header, .st-ctoc-toolbar, .st-ctoc-pager, .st-ctoc-footer) {
+    padding-block: 1px;
+}
+
+.st-ctoc-compact .st-ctoc-list {
+    min-height: 44px;
+    padding-block: 1px;
+}
+
+.st-ctoc-compact .st-ctoc-status { display: none; }
+.st-ctoc-compact .st-ctoc-footer { justify-content: center; }
+
+/* 横屏全宽时让工具栏并排，键盘上方仍能显示搜索结果。 */
+@media (min-width: 620px) and (max-width: 1000px) {
+    #st-chapter-toc-panel.st-ctoc-open.st-ctoc-compact:not(.st-ctoc-mode-float) {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        grid-template-rows: auto 1fr auto;
+    }
+    .st-ctoc-compact .st-ctoc-list { grid-column: 1 / -1; }
+    .st-ctoc-compact .st-ctoc-footer { grid-column: 1 / -1; }
+    .st-ctoc-compact .st-ctoc-pager.is-visible + .st-ctoc-footer { grid-column: 2; }
 }
 
 @media (prefers-reduced-motion: reduce) {
