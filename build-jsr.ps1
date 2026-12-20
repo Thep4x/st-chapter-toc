@@ -125,16 +125,29 @@ function stripJs(src) {
     .join('\n');
 }
 
-let jsOut = js;
-if (isLineStripSafe(js)) {
-  jsOut = stripJs(js);
-} else {
-  console.warn('检测到跨行模板字符串/块注释，跳过 JS 压缩，按原文打包。');
+// 只加载本项目安装的发布工具。缺少或不可用时保持原来的离线轻量打包方式。
+const esbuildPath = require('path').join(require('path').dirname(jsPath), 'node_modules', 'esbuild');
+let jsOut;
+let cssOut;
+if (fs.existsSync(esbuildPath)) {
+  try {
+    const { transformSync } = require(esbuildPath);
+    jsOut = transformSync(js, { loader: 'js', minify: true, charset: 'utf8', target: 'es2021' }).code.trim();
+    cssOut = transformSync(css, {
+      loader: 'css', minify: true, charset: 'utf8', target: ['safari15', 'chrome90', 'firefox90'],
+    }).code.trim();
+  } catch (err) {
+    console.warn('esbuild 不可用，回退基础压缩：', err.message);
+  }
+}
+if (!cssOut) {
+  cssOut = minifyCss(css);
+  jsOut = isLineStripSafe(js) ? stripJs(js) : js;
 }
 
 const wrappedContent = [
   b64(headerB64),
-  'window.__stChapterTocCss = ' + JSON.stringify(minifyCss(css)) + ';',
+  'window.__stChapterTocCss = ' + JSON.stringify(cssOut) + ';',
   '',
   jsOut,
 ].join('\n');

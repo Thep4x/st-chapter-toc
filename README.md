@@ -1,16 +1,31 @@
 # 章节目录 (Chapter TOC) — SillyTavern 轻量楼层跳转插件
 
-零外部依赖、纯原生 JS + 作用域 CSS 的 SillyTavern 章节目录与楼层跳转插件，同时提供两种安装形态：
+零运行时依赖、纯原生 JS + 作用域 CSS 的 SillyTavern 小说式章节目录与楼层跳转插件，桌面端、iPhone、iPad 与安卓通用。
 
-1. **酒馆助手 (JS-Slash-Runner) 单文件 JSON 导入**（无需建 Git 仓库）
-2. **SillyTavern 原生第三方扩展**（上传到独立 Git 仓库后通过酒馆「安装扩展」拉取）
+同时支持 **SillyTavern 原生 Git 扩展安装** 与 **酒馆助手 (JS-Slash-Runner) 单文件 JSON 导入**，任选其一即可使用（请勿同时开启两种方式以免重复挂载）。
+
+## 快速安装
+
+### 方式一：SillyTavern 原生扩展（推荐，无需额外依赖且支持一键更新）
+1. 打开 SillyTavern → 顶部 **扩展** 面板 → 点击 **安装扩展**。
+2. 粘贴以下 Git 仓库地址并点击安装：
+   ```text
+   https://github.com/Thep4x/st-chapter-toc
+   ```
+3. 安装完成后刷新页面，点击顶栏新增的列表图标即可使用。后续可直接在扩展列表中点击更新。
+
+### 方式二：酒馆助手 (JS-Slash-Runner) 单文件 JSON 导入
+1. 下载本仓库根目录的 [st-chapter-toc.jsr.json](st-chapter-toc.jsr.json)（[直链下载](https://raw.githubusercontent.com/Thep4x/st-chapter-toc/main/st-chapter-toc.jsr.json)）。
+2. 打开 SillyTavern 中的「酒馆助手」面板 → **脚本库** → **导入**，目标选择「全局脚本」，选中下载的 `st-chapter-toc.jsr.json`。
+3. 导入后手动开启该脚本的启用开关（并确认顶部「全局脚本」总开关已开启）。
+4. 点击顶栏新增的列表图标即可使用。
 
 ## 功能说明（v1.2.7）
 
 - **三种可选入口位置**（在面板顶部操作栏一键切换，按设备保存在 `localStorage`）：
   - **顶栏功能栏（默认）**：挂载于 `#top-settings-holder`，运行时自动同步相邻原生按钮及其外层容器的布局流（`display` / `line-height` / `vertical-align` / `padding` / `margin`）并做垂直中心微调，对 `fa-list-ol` 字形做 `0.86` 缩放，不改动酒馆自带抽屉互斥逻辑。
   - **可停靠边缘书签按钮**：小型书签式浮动按钮，按住拖动可随时吸附到视口上/下/左/右任意边缘并按比例记忆位置，同步当前主题底色与毛玻璃效果。
-  - **输入框上方快捷栏**：兼容酒馆原生快捷回复栏（`#qr--bar`）、酒馆助手脚本按钮及其他第三方快捷栏——当原生 `#qr--bar` 存在且可见有按钮时自动并入同行显示，否则独立挂载在 `#form_sheld` 输入框上方，并在快捷栏重绘或切换对话时自动保持挂载。
+  - **输入框上方快捷栏**。原生 `#qr--bar` 有可见按钮时，目录与它们同行。否则目录在 `#nonQRFormItems` 上方单独居中，沿用输入区背景。遇到不换行的横向 Flex 或 Grid 布局时，快捷栏改放到 `#send_form` 前面，外层透明时镜像输入区背景。输入区样式、窗口宽度或原生按钮变化时会重新判断位置。
 - **面板显示模式与背景镜像**（面板顶部操作栏切换）：
   - **桌面停靠**。点击停靠按钮可在左侧预设栏与右侧角色栏之间切换。图标中的小格表示当前停靠侧，悬浮时显示双栏图标。打开同侧原生栏时目录暂时让位，原生栏关闭后自动回到原来的搜索结果和滚动位置。再次点击插件入口也能直接返回目录。主动关闭目录后不会自动重开。插件不改写酒馆的 `openDrawer` 或 `pinnedOpen` 状态。
   - **预设/角色栏背景镜像**：默认变量对齐酒馆 `.drawer-content`（`--SmartThemeBlurTintColor`），并在打开、切换模式、切换聊天、手动刷新与窗口宽度变化时镜像对应原生栏（左 `#left-nav-panel` / 右 `#right-nav-panel`）的 `backgroundColor`、`backgroundImage`（渐变/纹理）、`backdropFilter` 与 `color`；若原生栏本身完全透明则依次回退另一侧栏、已打开的 `.drawer-content`、`#chat`、`body`。
@@ -67,32 +82,26 @@
 - [build-jsr.ps1](build-jsr.ps1)：修改 `style.css` / `index.js` 后重新生成 `st-chapter-toc.jsr.json` 的构建脚本
 - [tests/browser.cjs](tests/browser.cjs) 和 [tests/host.html](tests/host.html) 用虚构对话测试两种安装方式，无需安装到酒馆。
 
-## 使用方式
-
-### 方式一：导入到酒馆助手（推荐最快体验）
-1. 打开 SillyTavern 中的「酒馆助手」面板 → **脚本库** → **导入**，目标选择「全局脚本」。
-2. 选择本目录下的 `st-chapter-toc.jsr.json`。
-3. 导入后手动开启该脚本的启用开关（并确认「全局脚本」总开关已开）。
-4. 点击顶栏新增的列表图标即可使用。
-
-### 方式二：作为原生扩展通过 Git 安装
-1. 新建一个 Git 仓库，将 `manifest.json`、`index.js`、`style.css` 推送到仓库根目录。
-2. 在 SillyTavern 的 **扩展 → 安装扩展** 中填入仓库 URL 安装即可。
+## 开发与构建
 
 ### 重新构建 JSON 包
-修改 `index.js` 或 `style.css` 后，在本目录执行（检测到 Node 时自动使用 `JSON.stringify` 输出更精简的 JSON，无 Node 时回退纯 PowerShell）：
+修改 `index.js` 或 `style.css` 后，在本目录运行以下命令。第一行安装发布包使用的压缩工具，只需在本地安装一次。直接导入 JSON 或使用原生扩展都无需安装它。
 
 ```powershell
+npm install --no-save --package-lock=false --ignore-scripts esbuild@0.28.2
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build-jsr.ps1
 ```
 
+也可以跳过第一行离线构建。没有本地 esbuild 时，Node 会执行基础压缩。没有 Node 时，脚本会用纯 PowerShell 生成未压缩的导入包。
+
 ### 浏览器回归测试
 
-先重新构建 JSON 包。测试需要 Node.js、Playwright 和 Chromium，插件运行时无需这些测试依赖。在项目根目录执行以下命令。
+测试需要 Node.js、Playwright 和 Chromium。在项目根目录安装测试工具并重新构建 JSON，确保同时验证原生源码和压缩后的导入包。
 
 ```powershell
-npm install --no-save --package-lock=false playwright
+npm install --no-save --package-lock=false playwright esbuild@0.28.2
 npx playwright install chromium
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build-jsr.ps1
 node tests/browser.cjs
 ```
 

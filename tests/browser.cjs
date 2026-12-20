@@ -16,7 +16,7 @@ async function openFixture(browser, width, height, embedded = false) {
     const page = await browser.newPage({
         viewport: { width, height }, isMobile: width <= 1000, hasTouch: width <= 1000,
     });
-    page.setDefaultTimeout(5000);
+    page.setDefaultTimeout(browser.browserType().name() === 'webkit' ? 20000 : 5000);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.route('**/*', route => {
@@ -635,21 +635,80 @@ async function contentAndSearch(browser, embedded) {
     await finish();
 }
 
-async function entriesAndLifecycle(browser) {
-    const { page, finish } = await openFixture(browser, 1440, 900);
+async function entriesAndLifecycle(browser, embedded) {
+    const { page, finish } = await openFixture(browser, 1440, 900, embedded);
     await page.click(icon);
     await page.click('.fa-bookmark');
     await page.click(bookmark);
     assert.equal(await page.locator(panel).isVisible(), false);
     await page.click(bookmark);
+    await page.addStyleTag({ content: `
+        .menu_button { background: transparent; border: none; color: #3a3d46; }
+        #send_form { display: flex; flex-wrap: wrap; align-items: center; background: rgb(235, 228, 218); }
+        #nonQRFormItems { display: flex; width: 100%; order: 25; height: 40px; }
+        #send_form.column { flex-flow: column nowrap; height: 94px; }
+        #send_form.column .menu_button { background: rgb(101, 120, 135); }
+        @media (max-width: 1250px) { #send_form { display: grid; } }
+    ` });
+    const form = page.locator('#send_form');
+    const bar = '#st-chapter-toc-qr-bar';
+    const btn = '#st-chapter-toc-qr-btn';
+    await form.evaluate(el => {
+        const row = document.createElement('div');
+        row.id = 'nonQRFormItems';
+        el.appendChild(row);
+    });
     await page.click('.fa-keyboard');
-    await page.waitForSelector('#form_sheld #st-chapter-toc-qr-btn');
+    await page.waitForSelector(`#send_form > ${bar} ${btn}.is-fallback-surface`);
+    const metrics = await page.locator(bar).evaluate(el => {
+        const row = el.nextElementSibling;
+        const br = el.querySelector('button').getBoundingClientRect();
+        const fr = el.parentElement.getBoundingClientRect();
+        return {
+            nextId: row.id,
+            above: br.bottom <= row.getBoundingClientRect().top,
+            centered: Math.abs(br.left + br.width / 2 - fr.left - fr.width / 2) < 1,
+            border: getComputedStyle(el.querySelector('button')).borderTopWidth,
+        };
+    });
+    assert.deepEqual(metrics, { nextId: 'nonQRFormItems', above: true, centered: true, border: '1px' });
+    // 只切换样式，不额外插入节点触发监听。固定高度的纵向表单必须保留输入行。
+    await form.evaluate(el => el.classList.add('column'));
+    await page.waitForSelector(`${btn}:not(.is-fallback-surface)`);
+    assert.equal(await page.locator('#nonQRFormItems').evaluate(el => el.offsetHeight), 40);
+    assert.equal(await page.locator(btn).evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(101, 120, 135)');
+    await form.evaluate(el => {
+        el.classList.remove('column');
+        el.style.flexWrap = 'nowrap';
+        el.style.backgroundImage = 'linear-gradient(red, blue)';
+    });
+    await page.waitForSelector(`#form_sheld > ${bar} ${btn}.is-fallback-surface`);
+    assert.equal(await page.locator(bar).evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(235, 228, 218)');
+    assert.match(await page.locator(bar).evaluate(el => el.style.backgroundImage), /linear-gradient/);
+    await form.evaluate(el => el.removeAttribute('style'));
+    await page.waitForSelector(`#send_form > ${bar}`);
+    assert.equal(await page.locator(bar).evaluate(el => el.style.backgroundColor + el.style.backgroundImage), '');
+    // 关闭面板时，媒体查询也能在 grid 和换行布局之间来回切换。
+    await page.click('.fa-xmark');
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await page.waitForSelector(`#form_sheld > ${bar}`);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.waitForSelector(`#send_form > ${bar}`);
+    await page.click(btn);
     await page.evaluate(() => {
         const bar = document.createElement('div');
         bar.id = 'qr--bar';
-        bar.appendChild(document.createElement('button')).textContent = '已有快捷按钮';
-        document.querySelector('#form_sheld').prepend(bar);
+        const combined = bar.appendChild(document.createElement('div'));
+        const group = combined.appendChild(document.createElement('div'));
+        combined.className = group.className = 'qr--buttons';
+        group.appendChild(document.createElement('button')).textContent = '已有快捷按钮';
+        document.querySelector('#send_form').prepend(bar);
     });
+    await page.waitForSelector('#qr--bar #st-chapter-toc-qr-btn');
+    const native = page.locator('#qr--bar .qr--buttons button');
+    await native.evaluate(el => { el.hidden = true; });
+    await page.waitForSelector(`#send_form > ${bar} ${btn}`);
+    await native.evaluate(el => { el.hidden = false; });
     await page.waitForSelector('#qr--bar #st-chapter-toc-qr-btn');
     await page.evaluate(() => { document.querySelector('#qr--bar').hidden = true; });
     await page.waitForSelector('#st-chapter-toc-qr-bar #st-chapter-toc-qr-btn');
@@ -666,7 +725,14 @@ async function entriesAndLifecycle(browser) {
     await page.click('#rightNavDrawerIcon');
     assert.equal(await page.locator(panel).isVisible(), false);
     assert.equal(await page.locator('#right-nav-panel.openDrawer').count(), 1);
-    await page.addScriptTag({ path: path.join(root, 'index.js') });
+    if (embedded) {
+        await page.evaluate(() => document.querySelector('iframe').remove());
+        await page.waitForSelector(icon, { state: 'detached' });
+        await installPlugin(page, true);
+        await page.waitForSelector(icon);
+    } else {
+        await page.addScriptTag({ path: path.join(root, 'index.js') });
+    }
     assert.equal(await page.locator(icon).count(), 1);
     assert.equal(await page.locator(panel).count(), 1);
     await page.click(icon);
@@ -680,7 +746,7 @@ async function entriesAndLifecycle(browser) {
     assert.match(await page.locator(items).nth(1).textContent(), /已编辑/);
     await page.evaluate(() => window.__stChapterTocCleanup());
     assert.equal(await page.locator('[id^="st-chapter-toc-"], body.st-ctoc-replace-right').count(), 0);
-    console.log('入口迁移、编辑删除、重新挂载及清理通过');
+    console.log(embedded ? 'JSON' : '原生', '入口迁移、编辑删除、重新挂载及清理通过');
     await finish();
 }
 
@@ -758,7 +824,7 @@ async function runGroup(checks) {
     await runGroup(async browser => {
         await contentAndSearch(browser, false);
         await contentAndSearch(browser, true);
-        await entriesAndLifecycle(browser);
+        for (const embedded of [false, true]) await entriesAndLifecycle(browser, embedded);
         await navigation(browser);
     });
 })().catch(error => { console.error(error); process.exitCode = 1; });

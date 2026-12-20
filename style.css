@@ -112,9 +112,10 @@ body.st-ctoc-replace-right #right-nav-panel {
 #st-chapter-toc-qr-bar {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
-    gap: 4px;
-    padding: 2px 4px;
+    justify-content: center;
+    /* 横向换行时由 width 独占一行，纵向时高度由按钮决定。 */
+    flex: none;
+    padding: 3px 8px;
     box-sizing: border-box;
     width: 100%;
 }
@@ -134,11 +135,24 @@ body.st-ctoc-replace-right #right-nav-panel {
     min-width: 0;
     min-height: 0;
     margin: 0;
-    padding: 2px 8px;
+    padding: 2px 10px;
+    border-radius: 6px;
     font-size: 0.82em;
     line-height: 1.35;
     white-space: nowrap;
     cursor: pointer;
+}
+
+#st-chapter-toc-qr-btn.is-fallback-surface {
+    background-color: rgba(128, 128, 128, 0.12);
+    background-color: color-mix(in srgb, currentColor 9%, transparent);
+    border: 1px solid rgba(128, 128, 128, 0.28);
+    border-color: color-mix(in srgb, currentColor 24%, transparent);
+}
+
+#st-chapter-toc-qr-btn.is-fallback-surface:hover {
+    background-color: rgba(128, 128, 128, 0.18);
+    background-color: color-mix(in srgb, currentColor 15%, transparent);
 }
 
 #st-chapter-toc-qr-btn.is-open {
