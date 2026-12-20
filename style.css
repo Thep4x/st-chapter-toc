@@ -300,6 +300,28 @@ body.st-ctoc-replace-right #right-nav-panel {
     font-size: 0.94em;
 }
 
+/* 桌面停靠时只画当前侧的小格，悬浮时沿用原双栏图标。 */
+.st-ctoc-btn.st-ctoc-dock {
+    transition: none;
+}
+
+.st-ctoc-dock.is-active > .fa-table-columns::before {
+    content: "";
+    display: block;
+    box-sizing: border-box;
+    width: 1em;
+    height: 1em;
+    border: 0.1em solid currentColor;
+    border-top-width: 0.26em;
+    border-radius: 0.14em;
+    padding: 0.09em;
+    background: linear-gradient(currentColor, currentColor) right center / 40% 100% no-repeat content-box;
+}
+
+.st-ctoc-mode-left .st-ctoc-dock.is-active > .fa-table-columns::before {
+    background-position: left center;
+}
+
 /* 以面板实际宽度为准，窄侧栏和缩小后的浮窗保留书本图标及拖动区域。 */
 @container (max-width: 315px) {
     .st-ctoc-title-text { display: none; }

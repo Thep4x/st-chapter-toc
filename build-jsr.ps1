@@ -12,7 +12,7 @@ $manifest = [System.IO.File]::ReadAllText($manifestPath, $utf8) | ConvertFrom-Js
 
 $scriptId = 'a8e5d4c2-7f19-4b3e-9a61-5c20d8e4b701'
 $headerText = "// 由 build-jsr.ps1 自动生成（来源：style.css + index.js）`n// 兼容 JS-Slash-Runner (酒馆助手) 脚本库，导入后请手动开启脚本开关。"
-$infoText = "小说式章节目录跳转插件（v$($manifest.version)）。支持顶栏 / 上下左右边缘书签 / 输入框上方快捷栏三种入口；面板单按钮切换左右无缝停靠或悬浮拖拽，同步预设/角色栏背景与对话气泡样式；支持文内首个 Markdown 标题与 > 引用预览、末段「结尾」预览、同层至多 3 处多行全文检索高亮、U/C/# 筛选、超 2100 楼无感分页（700/页）及柔和淡入淡出跳转。"
+$infoText = "小说式章节目录跳转插件（v$($manifest.version)）。支持顶栏、边缘书签、输入框上方快捷栏三种入口。手机端可全宽覆盖预设或角色栏，桌面端可左右停靠，关闭同侧原生栏后自动恢复目录。悬浮窗记忆位置和尺寸，跟随主题和气泡样式。支持 Markdown 标题与引用、末段预览、全文检索高亮、U/C/# 筛选、超 2100 楼分页（700/页）及淡入淡出跳转。"
 
 # 安全检查（两条路径共用）：防止内联进 JS-Slash-Runner 的 <script type="module"> 时触发 HTML5 脚本状态机
 # （<!-- + <script 会进入双转义态导致 </script> 无法闭合），并确保保留 pagehide 清理钩子

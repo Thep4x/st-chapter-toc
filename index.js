@@ -37,6 +37,7 @@
 
     const hostWin = resolveHostWindow();
     const hostDoc = hostWin.document;
+    const narrowScreen = hostWin.matchMedia('(max-width: 1000px)');
     const isEmbeddedIframe = hostWin !== window;
 
     // 读取构建包装器传递的 CSS（读取后立刻清除，待清理完旧实例后再注入，避免旧 teardown 删掉新样式）
@@ -93,12 +94,10 @@
     let mountRetryTimer = null;
     let panelResizeObserver = null;
     let iconClassObserver = null;
+    // 桌面原生栏临时占用目录位置时，目录仍保持打开，等原生栏关闭再显示。
+    let coveringDrawerObserver = null;
     let quickBarObserver = null;
     let quickBarSyncTimer = null;
-    let observedQuickContainer = null;
-    let observedQrBar = null;
-    let observedWaitSheld = null;
-    let isQuickBarWaitingMount = false;
     let isDragging = false;
     let isBookmarkDragging = false;
     let chatScrollEl = null;
@@ -106,7 +105,6 @@
     let jumpSeq = 0;
     let activeJumpAbort = null;
     let suppressScrollSyncUntil = 0;
-    let savedScrollBehavior = null;
     let cachedChapters = 0;
     let boundEvents = [];
     let domListeners = [];
@@ -204,6 +202,8 @@
     }
 
     function savePrefs() {
+        clearTimeout(resizeSaveTimer);
+        resizeSaveTimer = null;
         try {
             hostWin.localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
         } catch (_) {
@@ -345,7 +345,10 @@
         const rightPanel = hostDoc.getElementById('right-nav-panel');
         const openDrawer = hostDoc.querySelector('.drawer-content.openDrawer');
         const chatEl = hostDoc.getElementById('chat');
-        const preferred = prefs.mode === 'left'
+        const useLeft = narrowScreen.matches && prefs.mode !== 'float'
+            ? leftPanel?.classList.contains('openDrawer')
+            : prefs.mode === 'left';
+        const preferred = useLeft
             ? [leftPanel, rightPanel, openDrawer, chatEl, hostDoc.body]
             : [rightPanel, leftPanel, openDrawer, chatEl, hostDoc.body];
 
@@ -627,20 +630,14 @@
             entry.tail = '';
             return '';
         }
-        const rawLines = stripped.split(/\r?\n/);
-        const heading = entry.hasHeading ? findFirstHeadingLine(rawLines) : null;
-        const skipStart = entry.detailSource === 'quote' && entry.quoteStartLine >= 0 ? entry.quoteStartLine : -1;
-        const skipEnd = entry.detailSource === 'quote' && entry.quoteEndLine >= skipStart ? entry.quoteEndLine : -1;
-        const filteredLines = rawLines.filter((_, idx) => {
-            if (heading && idx === heading.lineIndex) return false;
-            if (skipStart !== -1 && idx >= skipStart && idx < skipEnd) return false;
-            return true;
-        });
-        // 优先剔除围栏代码块整体（避免末尾状态栏/JSON/YAML代码块顶替正文最后一段）；若全文均在代码块内则回退
+        const lines = stripped.split(/\r?\n/);
+        // 复用首次解析记录的标题与引用行号，不再扫描一次标题或复制整份正文。
         const outsideFence = [];
         const fence = { char: '', len: 0 };
-        for (let i = 0; i < filteredLines.length; i++) {
-            const line = filteredLines[i];
+        const skip = i => i === entry.headingLine || (i >= entry.quoteStartLine && i < entry.quoteEndLine);
+        for (let i = 0; i < lines.length; i++) {
+            if (skip(i)) continue;
+            const line = lines[i];
             if (updateFenceState(line, fence)) continue;
             if (!fence.char && !HR_LINE_RE.test(line.trim())) {
                 outsideFence.push(line);
@@ -648,23 +645,14 @@
         }
         let { lastPara, hasMultiple } = extractTailFromLines(outsideFence);
         if (!lastPara) {
-            const fallbackLines = filteredLines.filter(
-                (line) => !FENCE_MARKER_RE.test(line) && !HR_LINE_RE.test(line.trim()),
+            // 正文全部位于代码块内时，回退到去掉围栏标记的文字。
+            const fallbackLines = lines.filter(
+                (line, i) => !skip(i) && !FENCE_MARKER_RE.test(line) && !HR_LINE_RE.test(line.trim()),
             );
             ({ lastPara, hasMultiple } = extractTailFromLines(fallbackLines));
         }
-        if (!lastPara) {
-            entry.tail = '';
-            return '';
-        }
-
-        if (entry.detailSource === 'quote') {
-            entry.tail = truncateText(lastPara, 140);
-            return entry.tail;
-        }
-
         // 仅含 1 个自然段时开头预览已展示该段，不重复输出
-        entry.tail = hasMultiple ? truncateText(lastPara, 140) : '';
+        entry.tail = hasMultiple || entry.quoteStartLine >= 0 ? truncateText(lastPara, 140) : '';
         return entry.tail;
     }
 
@@ -688,20 +676,23 @@
         return Boolean(msg?.extra?.image || (Array.isArray(msg?.extra?.media) && msg.extra.media.length > 0));
     }
 
-    function parseFloorEntry(message, index) {
+    function parseFloorEntry(message, index, prev) {
         const msg = message || {};
         const isUser = Boolean(msg.is_user);
         const isSystem = Boolean(msg.is_system);
         const sender = String(msg.name || (isUser ? '我' : '角色'));
         const rawMes = String(msg.mes ?? '');
         const hasMedia = hasMessageMedia(msg);
+        if (prev && prev.index === index && prev.rawMes === rawMes && prev.sender === sender &&
+            prev.isUser === isUser && prev.isSystem === isSystem && prev.hasMedia === hasMedia) {
+            return prev;
+        }
         const { text: stripped, pendingThink } = stripNonVisibleBlocks(rawMes);
 
-        let hasHeading = false;
+        let headingLine = -1;
         let headingLevel = 0;
         let title = sender;
         let detail = '';
-        let detailSource = 'text';
         let quoteStartLine = -1;
         let quoteEndLine = -1;
 
@@ -712,7 +703,7 @@
             // 扫描全文，提取文章内第一个 Markdown 标题（忽略代码块内注释行）
             const heading = findFirstHeadingLine(lines);
             if (heading) {
-                hasHeading = true;
+                headingLine = heading.lineIndex;
                 headingLevel = heading.level;
                 const cleanHeading = stripInlineMarkdown(
                     decodeBasicEntities(heading.rawTitle.replace(HTML_TAG_RE, '')),
@@ -736,7 +727,6 @@
                     }
                     detail = truncateText(quoteLines.join('\n'), 260);
                     if (detail) {
-                        detailSource = 'quote';
                         quoteStartLine = qStart;
                         quoteEndLine = idx;
                     }
@@ -752,11 +742,9 @@
                             .join('\n');
                         detail = extractPlainPreview(withoutHeading, 180);
                     }
-                    detailSource = 'text';
                 }
             } else {
                 detail = extractPlainPreview(stripped, 180);
-                detailSource = 'text';
             }
         }
 
@@ -775,12 +763,11 @@
             fullPlainText: null,
             fullPlainLower: null,
             tail: null,
-            hasHeading,
+            headingLine,
             headingLevel,
             title,
             titleLower: title.toLowerCase(),
             detail,
-            detailSource,
             quoteStartLine,
             quoteEndLine,
         };
@@ -910,7 +897,8 @@
 
     function toggleOpen(e) {
         e?.stopPropagation();
-        setOpen(!isOpen);
+        if (coveringDrawerObserver) restoreDockedPanel();
+        else setOpen(!isOpen);
         if (isOpen && e?.detail === 0) searchInputEl.focus({ preventScroll: true });
     }
 
@@ -936,14 +924,15 @@
     }
 
     function syncEntryOpenVisuals() {
+        const visible = isOpen && !coveringDrawerObserver;
         for (const btn of [iconEl, bookmarkEl, qrBtnEl]) {
             btn.setAttribute('aria-controls', PANEL_ID);
-            btn.setAttribute('aria-expanded', String(isOpen));
+            btn.setAttribute('aria-expanded', String(visible));
         }
-        iconEl?.classList.toggle('openIcon', isOpen);
-        iconEl?.classList.toggle('closedIcon', !isOpen);
-        bookmarkEl?.classList.toggle('is-open', isOpen);
-        qrBtnEl?.classList.toggle('is-open', isOpen);
+        iconEl?.classList.toggle('openIcon', visible);
+        iconEl?.classList.toggle('closedIcon', !visible);
+        bookmarkEl?.classList.toggle('is-open', visible);
+        qrBtnEl?.classList.toggle('is-open', visible);
     }
 
     function getTopBarHolder() {
@@ -997,83 +986,48 @@
         return true;
     }
 
-    function getQuickBarHostContainer() {
-        return hostDoc.getElementById('form_sheld') || hostDoc.getElementById('send_form')?.parentElement || null;
-    }
-
-    // 输入框尚未挂载时保留顶栏入口，避免快捷栏重绘期间没有可用按钮。
-    function syncQuickEntry() {
-        if (syncQuickBarMount()) {
-            drawerEl.remove();
-            return;
-        }
-        const holder = getTopBarHolder();
-        if (holder && drawerEl.parentElement !== holder) {
-            holder.appendChild(drawerEl);
-            syncTopIconMetrics();
-        }
-    }
-
     function scheduleQuickBarSync() {
         if (disposed || prefs.entryPos !== 'quickbar') return;
         clearTimeout(quickBarSyncTimer);
-        quickBarSyncTimer = setTimeout(() => {
-            quickBarSyncTimer = null;
-            if (disposed || prefs.entryPos !== 'quickbar') return;
-            syncQuickEntry();
-            const currentContainer = getQuickBarHostContainer();
-            const currentQrBar = hostDoc.getElementById('qr--bar');
-            const currentSheld = hostDoc.getElementById('sheld');
-            if (
-                currentContainer !== observedQuickContainer ||
-                currentQrBar !== observedQrBar ||
-                (isQuickBarWaitingMount && currentSheld !== observedWaitSheld)
-            ) {
-                attachQuickBarObserver();
-            }
-        }, 50);
+        quickBarSyncTimer = setTimeout(syncQuickEntry, 50);
     }
 
     function detachQuickBarObserver() {
         clearTimeout(quickBarSyncTimer);
         quickBarSyncTimer = null;
-        if (quickBarObserver) {
-            quickBarObserver.disconnect();
-            quickBarObserver = null;
-        }
-        observedQuickContainer = null;
-        observedQrBar = null;
-        observedWaitSheld = null;
-        isQuickBarWaitingMount = false;
+        quickBarObserver?.disconnect();
     }
 
-    function attachQuickBarObserver() {
+    function syncQuickEntry() {
+        // 自己迁移按钮时暂停监听，避免挂载操作触发第二轮同步。
         detachQuickBarObserver();
         if (disposed || prefs.entryPos !== 'quickbar') return;
-        const container = getQuickBarHostContainer();
+        if (syncQuickBarMount()) {
+            drawerEl.remove();
+        } else {
+            const holder = getTopBarHolder();
+            if (holder && drawerEl.parentElement !== holder) {
+                holder.appendChild(drawerEl);
+                syncTopIconMetrics();
+            }
+        }
+
+        const container = hostDoc.getElementById('form_sheld') || hostDoc.getElementById('send_form')?.parentElement;
         const qrBar = hostDoc.getElementById('qr--bar');
 
-        quickBarObserver = new hostWin.MutationObserver(scheduleQuickBarSync);
+        quickBarObserver ??= new hostWin.MutationObserver(scheduleQuickBarSync);
         if (!container) {
             // 冷启动时若 #form_sheld 尚未挂载（可能位于 #sheld 内部或稍后插入 body），暂监听挂载链路并在就绪后切回窄范围监听
-            isQuickBarWaitingMount = true;
-            if (hostDoc.body) {
-                quickBarObserver.observe(hostDoc.body, { childList: true });
-            }
+            quickBarObserver.observe(hostDoc.body, { childList: true });
             const sheld = hostDoc.getElementById('sheld');
-            if (sheld) {
-                observedWaitSheld = sheld;
-                quickBarObserver.observe(sheld, { childList: true, subtree: true });
-            }
+            if (sheld) quickBarObserver.observe(sheld, { childList: true, subtree: true });
         } else {
-            observedQuickContainer = container;
             quickBarObserver.observe(container, { childList: true });
             if (container.parentElement) {
                 quickBarObserver.observe(container.parentElement, { childList: true });
             }
         }
         if (qrBar) {
-            observedQrBar = qrBar;
             quickBarObserver.observe(qrBar, { childList: true, subtree: true, attributeFilter: ['style', 'class', 'hidden'] });
         }
     }
@@ -1232,7 +1186,6 @@
         } else if (prefs.entryPos === 'quickbar') {
             bookmarkEl?.remove();
             syncQuickEntry();
-            attachQuickBarObserver();
         }
         syncEntryOpenVisuals();
     }
@@ -1358,10 +1311,12 @@
         actions.appendChild(entryPosButtons.quickbar);
         actions.appendChild(el('span', 'st-ctoc-sep'));
 
-        // 面板停靠模式：左/右侧栏合并为单按钮点击切换 + 悬浮模式
+        // 窄屏只切换全宽与悬浮，保留桌面上次选择的停靠侧。
         dockModeBtn = makeIconButton('fa-solid fa-table-columns', '替代右侧角色栏显示', () => {
-            setMode(prefs.mode === 'float' ? (prefs.lastDockSide || 'right') : (prefs.mode === 'left' ? 'right' : 'left'));
+            if (prefs.mode === 'float') setMode(prefs.lastDockSide);
+            else if (!narrowScreen.matches) setMode(prefs.mode === 'left' ? 'right' : 'left');
         });
+        dockModeBtn.classList.add('st-ctoc-dock');
         floatModeBtn = makeIconButton('fa-solid fa-up-down-left-right', '悬浮可拖拽模式', () => setMode('float'));
         actions.appendChild(dockModeBtn);
         actions.appendChild(floatModeBtn);
@@ -1478,7 +1433,7 @@
         bindFloatDrag(header);
         bindFloatResizeObserver();
 
-        // 若用户在替换模式下主动点击原左侧/右侧图标，关闭目录面板；若原生栏本已打开则拦截本次点击以避免误关
+        // 窄屏切换整个页面，桌面仅临时让出同侧位置。原生栏已打开时避免本次点击将其误关。
         // 同时监听楼层隐藏/取消隐藏按钮点击（酒馆 hideChatMessageRange 不触发 eventSource 事件）
         addDomListener(hostDoc, 'click', (e) => {
             if (!isOpen || !e.target?.closest) return;
@@ -1486,18 +1441,25 @@
                 debouncedRefresh();
                 return;
             }
-            if (prefs.mode === 'float') return;
-            const isLeft = prefs.mode === 'left';
-            const iconSelector = isLeft ? '#leftNavDrawerIcon' : '#rightNavDrawerIcon';
-            if (!e.target.closest(iconSelector)) return;
-            const nativePanel = hostDoc.getElementById(isLeft ? 'left-nav-panel' : 'right-nav-panel');
-            if (nativePanel?.classList?.contains('openDrawer')) {
+            if (prefs.mode === 'float' || coveringDrawerObserver) return;
+            const selector = '#leftNavDrawerIcon, #rightNavDrawerIcon';
+            const icon = e.target.closest(selector) ||
+                e.target.closest('.drawer-toggle, .drawer-header')?.querySelector(selector);
+            if (!icon) return;
+            const side = icon.id === 'leftNavDrawerIcon' ? 'left' : 'right';
+            if (!narrowScreen.matches && prefs.mode !== side) return;
+            const nativePanel = hostDoc.getElementById(`${side}-nav-panel`);
+            if (!nativePanel) return;
+            if (nativePanel.classList.contains('openDrawer') && !nativePanel.hidden && nativePanel.style.display !== 'none') {
                 e.stopPropagation();
                 e.preventDefault();
             }
-            setOpen(false);
+            if (narrowScreen.matches) setOpen(false);
+            else showNativeDrawer(nativePanel);
         }, true);
 
+        addDomListener(narrowScreen, 'change', syncDockControls);
+        addDomListener(hostWin, 'pagehide', flushFloatResize);
         addDomListener(hostWin, 'resize', scheduleViewportSync);
         addDomListener(hostWin.visualViewport, 'resize', scheduleViewportSync);
         addDomListener(hostWin.visualViewport, 'scroll', scheduleViewportSync, { passive: true });
@@ -1508,7 +1470,7 @@
         // 防止酒馆原生抽屉互斥批量翻转 .openIcon/.closedIcon 导致顶栏图标与目录开合状态脱节
         iconClassObserver = new hostWin.MutationObserver(() => {
             if (disposed || !iconEl) return;
-            const shouldOpen = isOpen;
+            const shouldOpen = isOpen && !coveringDrawerObserver;
             if (iconEl.classList.contains('openIcon') !== shouldOpen) {
                 iconEl.classList.toggle('openIcon', shouldOpen);
             }
@@ -1568,6 +1530,7 @@
         let startX = 0;
         let startY = 0;
         let origin = null;
+        let moved = false;
         let activePointerId = null;
 
         addDomListener(handle, 'pointerdown', (e) => {
@@ -1576,6 +1539,7 @@
             if (e.target.closest?.('button, input, select, textarea, a')) return;
 
             origin = panelEl.getBoundingClientRect();
+            moved = false;
             isDragging = true;
             activePointerId = e.pointerId;
             startX = e.clientX;
@@ -1591,6 +1555,8 @@
 
         addDomListener(handle, 'pointermove', (e) => {
             if (!isDragging || e.pointerId !== activePointerId) return;
+            if (!moved && Math.hypot(e.clientX - startX, e.clientY - startY) < 3) return;
+            moved = true;
             placeFloat(origin.left + e.clientX - startX, origin.top + e.clientY - startY, origin);
         });
 
@@ -1599,10 +1565,12 @@
             isDragging = false;
             activePointerId = null;
             panelEl.classList.remove('st-ctoc-dragging');
-            prefs.x = parseFloat(panelEl.style.left);
-            prefs.y = parseFloat(panelEl.style.top) - visibleViewport().top;
+            if (moved && e.type !== 'pointercancel') {
+                prefs.x = parseFloat(panelEl.style.left);
+                prefs.y = parseFloat(panelEl.style.top) - visibleViewport().top;
+                savePrefs();
+            }
             syncViewport();
-            savePrefs();
         }
 
         addDomListener(handle, 'pointerup', endDrag);
@@ -1612,28 +1580,33 @@
 
     function bindFloatResizeObserver() {
         if (!hostWin.ResizeObserver) return;
-        panelResizeObserver = new hostWin.ResizeObserver(() => {
-            if (!isOpen || prefs.mode !== 'float' || isDragging) return;
-            const rect = panelEl.getBoundingClientRect();
-            placeFloat(rect.left, rect.top, rect);
-            // 原生 resize 改写行内尺寸。CSS 因键盘或横屏临时压缩时保留首选尺寸。
-            const w = Math.round(parseFloat(panelEl.style.width));
-            const h = Math.round(parseFloat(panelEl.style.height));
-            if (!(w >= 240 && h >= 220)) return;
-            if (w === prefs.width && h === prefs.height) return;
-            prefs.width = w;
-            prefs.height = h;
-            prefs.x = parseFloat(panelEl.style.left);
-            prefs.y = parseFloat(panelEl.style.top) - visibleViewport().top;
-            clearTimeout(resizeSaveTimer);
-            resizeSaveTimer = setTimeout(savePrefs, 220);
-        });
+        panelResizeObserver = new hostWin.ResizeObserver(captureFloatResize);
         panelResizeObserver.observe(panelEl);
     }
 
+    function captureFloatResize() {
+        if (!isOpen || prefs.mode !== 'float' || isDragging) return;
+        // 只有原生缩放手柄会修改行内尺寸，键盘和横屏产生的 CSS 限制不写入偏好。
+        const w = Math.max(240, Math.round(parseFloat(panelEl.style.width)));
+        const h = Math.max(220, Math.round(parseFloat(panelEl.style.height)));
+        if (!Number.isFinite(w) || !Number.isFinite(h) || (w === prefs.width && h === prefs.height)) return;
+        const rect = panelEl.getBoundingClientRect();
+        placeFloat(rect.left, rect.top, rect);
+        prefs.width = w;
+        prefs.height = h;
+        prefs.x = parseFloat(panelEl.style.left);
+        prefs.y = parseFloat(panelEl.style.top) - visibleViewport().top;
+        clearTimeout(resizeSaveTimer);
+        resizeSaveTimer = setTimeout(savePrefs, 220);
+    }
+
+    // 关闭或重载可能早于下一帧的 ResizeObserver 或延迟写入。
+    function flushFloatResize() {
+        captureFloatResize();
+        if (resizeSaveTimer !== null) savePrefs();
+    }
+
     function applyFloatBounds() {
-        panelEl.style.width = `${prefs.width}px`;
-        panelEl.style.height = `${prefs.height}px`;
         if (!isOpen) return;
         const rect = panelEl.getBoundingClientRect();
         const { width, height, top } = visibleViewport();
@@ -1646,34 +1619,63 @@
         for (const key of FLOAT_STYLE_KEYS) panelEl.style[key] = '';
     }
 
+    function showNativeDrawer(drawer) {
+        let wasOpen = drawer.classList.contains('openDrawer');
+        let wasHidden = drawer.hidden || drawer.style.display === 'none';
+        coveringDrawerObserver = new hostWin.MutationObserver(() => {
+            const open = drawer.classList.contains('openDrawer');
+            const hidden = drawer.hidden || drawer.style.display === 'none';
+            if (!drawer.isConnected || (!wasHidden && hidden) || (wasOpen && !open)) {
+                restoreDockedPanel();
+            }
+            wasOpen = open;
+            wasHidden = hidden;
+        });
+        syncPanelVisibility();
+        coveringDrawerObserver.observe(drawer, { attributeFilter: ['class', 'style', 'hidden'] });
+        coveringDrawerObserver.observe(drawer.parentElement, { childList: true });
+    }
+
+    function stopWatchingDrawer() {
+        coveringDrawerObserver?.disconnect();
+        coveringDrawerObserver = null;
+    }
+
+    function restoreDockedPanel() {
+        stopWatchingDrawer();
+        syncPanelVisibility();
+    }
+
+    function syncDockControls() {
+        stopWatchingDrawer();
+        const floating = prefs.mode === 'float';
+        const left = (floating ? prefs.lastDockSide : prefs.mode) === 'left';
+        const icon = dockModeBtn.firstElementChild;
+        let title;
+        if (narrowScreen.matches) {
+            icon.className = 'fa-solid fa-rectangle-list';
+            title = floating ? '切换为全宽目录' : '当前：全宽目录';
+        } else {
+            icon.className = 'fa-solid fa-table-columns';
+            const side = left ? '左侧预设栏' : '右侧角色栏';
+            const other = left ? '右侧角色栏' : '左侧预设栏';
+            title = floating ? `切换为替代${side}显示` : `当前：替代${side}（点击切至${other}）`;
+        }
+        dockModeBtn.title = title;
+        dockModeBtn.setAttribute('aria-label', title);
+        setPressed(dockModeBtn, !floating);
+        setPressed(floatModeBtn, floating);
+        syncPanelVisibility();
+    }
+
     function applyModeUI() {
         if (!panelEl) return;
         panelEl.classList.remove('st-ctoc-mode-left', 'st-ctoc-mode-right', 'st-ctoc-mode-float');
         panelEl.classList.add(`st-ctoc-mode-${prefs.mode}`);
-
-        if (dockModeBtn) {
-            const displaySide = prefs.mode === 'float' ? (prefs.lastDockSide || 'right') : prefs.mode;
-            const dockIcon = dockModeBtn.firstElementChild;
-            if (dockIcon) {
-                dockIcon.className = displaySide === 'left'
-                    ? 'fa-solid fa-table-columns fa-flip-horizontal'
-                    : 'fa-solid fa-table-columns';
-            }
-            const dockTitle =
-                prefs.mode === 'left'
-                    ? '当前：替代左侧预设栏（点击切至右侧角色栏）'
-                    : prefs.mode === 'right'
-                        ? '当前：替代右侧角色栏（点击切至左侧预设栏）'
-                        : displaySide === 'left'
-                            ? '切换为替代左侧预设栏显示'
-                            : '切换为替代右侧角色栏显示';
-            dockModeBtn.title = dockTitle;
-            dockModeBtn.setAttribute('aria-label', dockTitle);
-            setPressed(dockModeBtn, prefs.mode !== 'float');
-        }
-        setPressed(floatModeBtn, prefs.mode === 'float');
-
+        syncDockControls();
         if (prefs.mode === 'float') {
+            panelEl.style.width = `${prefs.width}px`;
+            panelEl.style.height = `${prefs.height}px`;
             applyFloatBounds();
         } else {
             clearFloatInlineStyles();
@@ -1682,18 +1684,23 @@
         if (isOpen || prefs.entryPos === 'bookmark') {
             syncPanelSurfaceStyles();
         }
-        syncBodyReplaceClasses();
     }
 
-    function syncBodyReplaceClasses() {
+    function syncPanelVisibility() {
+        const visible = isOpen && !coveringDrawerObserver;
+        panelEl.classList.toggle('st-ctoc-open', visible);
+        syncEntryOpenVisuals();
         const body = hostDoc.body;
         if (!body) return;
-        body.classList.toggle('st-ctoc-replace-left', isOpen && prefs.mode === 'left');
-        body.classList.toggle('st-ctoc-replace-right', isOpen && prefs.mode === 'right');
+        const docked = visible && prefs.mode !== 'float';
+        for (const side of VALID_DOCK_SIDES) {
+            body.classList.toggle(`st-ctoc-replace-${side}`, docked && (narrowScreen.matches || prefs.mode === side));
+        }
     }
 
     function setMode(nextMode) {
         if (!VALID_MODES.includes(nextMode) || prefs.mode === nextMode) return;
+        captureFloatResize();
         if (isDragging) {
             isDragging = false;
             panelEl?.classList.remove('st-ctoc-dragging');
@@ -1708,10 +1715,12 @@
 
     function setOpen(nextOpen) {
         if (!panelEl) return;
+        if (!nextOpen) {
+            flushFloatResize();
+            stopWatchingDrawer();
+        }
         isOpen = Boolean(nextOpen);
-        panelEl.classList.toggle('st-ctoc-open', isOpen);
-        syncEntryOpenVisuals();
-        syncBodyReplaceClasses();
+        syncPanelVisibility();
 
         if (isOpen) {
             if (prefs.entryPos === 'topbar') {
@@ -1801,80 +1810,59 @@
         pagerEl.classList.toggle('is-visible', isPaginated);
         if (!isPaginated) return;
 
+        // 复用原有选项，翻页和更新最后一页时保持下拉框状态。
         const filtered = isFilteredView();
-        const frag = hostDoc.createDocumentFragment();
+        const options = pageSelectEl.options;
+        if (options.length > totalPages) options.length = totalPages;
         for (let p = 0; p < totalPages; p++) {
             const start = p * PAGE_SIZE;
             const end = Math.min(lastMatches.length, start + PAGE_SIZE);
-            const opt = hostDoc.createElement('option');
-            opt.value = String(p);
-            if (filtered) {
-                opt.textContent = `第 ${p + 1}/${totalPages} 页 · ${start + 1}–${end} 项`;
-            } else {
-                const firstFloor = lastMatches[start].index;
-                const lastFloor = lastMatches[end - 1].index;
-                opt.textContent = `第 ${p + 1}/${totalPages} 页 · #${firstFloor}–#${lastFloor}`;
-            }
-            if (p === activePage) opt.selected = true;
-            frag.appendChild(opt);
+            const range = filtered ? `${start + 1}–${end} 项` : `#${start}–#${end - 1}`;
+            const text = `第 ${p + 1}/${totalPages} 页 · ${range}`;
+            if (!options[p]) pageSelectEl.add(new hostWin.Option(text, String(p)));
+            else if (options[p].textContent !== text) options[p].textContent = text;
         }
-        pageSelectEl.replaceChildren(frag);
-        pageSelectEl.value = String(activePage);
+        pageSelectEl.selectedIndex = activePage;
         pagePrevBtn.disabled = activePage <= 0;
         pageNextBtn.disabled = activePage >= totalPages - 1;
     }
 
     function refreshList({ ensureActivePage = false, forceTheme = false } = {}) {
+        clearTimeout(refreshTimer);
+        refreshTimer = null;
         syncThemeStyles({ force: forceTheme });
         const ctx = getContext();
         const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
-        const prevEntries = currentEntries;
+        let changed = chat.length !== currentEntries.length;
         let chapters = 0;
 
         // 按消息关键字段增量复用未变化楼层的解析结果（含懒加载全文索引缓存）
-        currentEntries = chat.map((msg, i) => {
-            const m = msg || {};
-            const isUser = Boolean(m.is_user);
-            const isSystem = Boolean(m.is_system);
-            const sender = String(m.name || (isUser ? '我' : '角色'));
-            const rawMes = String(m.mes ?? '');
-            const hasMedia = hasMessageMedia(m);
-            const prev = prevEntries[i];
-            const entry =
-                prev &&
-                prev.index === i &&
-                prev.rawMes === rawMes &&
-                prev.isUser === isUser &&
-                prev.isSystem === isSystem &&
-                prev.sender === sender &&
-                prev.hasMedia === hasMedia
-                    ? prev
-                    : parseFloorEntry(m, i);
-            if (entry.hasHeading) chapters++;
-            return entry;
-        });
-        cachedChapters = chapters;
-        if (activeMesId !== null && activeMesId >= currentEntries.length) {
-            activeMesId = null;
-        }
-        const detected = detectVisibleFloorId();
-        if (detected !== null && detected < currentEntries.length) {
-            if (activeMesId === null || ensureActivePage) {
-                activeMesId = detected;
+        for (let i = 0; i < chat.length; i++) {
+            const prev = currentEntries[i];
+            const entry = parseFloorEntry(chat[i], i, prev);
+            if (entry !== prev) {
+                currentEntries[i] = entry;
+                changed = true;
             }
+            if (entry.headingLevel) chapters++;
         }
+        currentEntries.length = chat.length;
+        cachedChapters = chapters;
+        const detected = detectVisibleFloorId();
+        if (currentEntries[detected]) activeMesId = detected;
+        else if (!currentEntries[activeMesId]) activeMesId = null;
         if (flashTarget && flashTarget.isConnected === false) {
             clearFlashHighlight();
         }
-        renderList({ ensureActivePage });
-        // 复用上面已测得的可视楼层，避免同一帧内重复遍历测量正文楼层
-        syncActiveFloor({ detected });
+        // 同一条消息常触发多次事件。内容未变化时只同步主题与当前阅读位置。
+        if (changed || ensureActivePage || !listEl.firstChild) renderList({ ensureActivePage });
+        else updateActiveHighlight();
     }
 
     function matchEntry(entry, queryLower, numericTarget) {
         if (prefs.roleFilter === 'user' && !entry.isUser) return false;
         if (prefs.roleFilter === 'char' && entry.isUser) return false;
-        if (prefs.onlyHeadings && !entry.hasHeading) return false;
+        if (prefs.onlyHeadings && !entry.headingLevel) return false;
         if (!queryLower || entry.index === numericTarget ||
             entry.titleLower.includes(queryLower) || entry.senderLower.includes(queryLower)) return true;
         getFullPlainText(entry);
@@ -1913,11 +1901,21 @@
         renderCurrentPage({ scrollTop });
     }
 
+    // 开头预览已包含末段时去重。短文本需完整匹配，长文本允许预览被截断。
+    function omitRepeatedTail(text, tail) {
+        const breakAt = text.lastIndexOf('\n');
+        if (breakAt < 0) return text;
+        const last = text.slice(breakAt + 1).replace(/…$/, '');
+        const end = tail.replace(/…$/, '');
+        const repeated = last.length >= 8 ? end.startsWith(last.slice(0, 24)) : last === end;
+        return repeated && last ? text.slice(0, breakAt) : text;
+    }
+
     function buildListItem(entry, queryLower, numericTarget) {
         const item = el('button', `st-ctoc-item ${entry.isUser ? 'is-user' : 'is-assistant'}`);
         item.type = 'button';
         item.dataset.mesid = String(entry.index);
-        if (entry.hasHeading) {
+        if (entry.headingLevel) {
             item.classList.add('is-heading');
             item.dataset.level = String(entry.headingLevel);
         }
@@ -1937,12 +1935,12 @@
             const badge = el('span', 'st-ctoc-badge', '隐');
             badge.title = '该楼层对 AI 隐藏';
             head.appendChild(badge);
-        } else if (entry.hasHeading) {
+        } else if (entry.headingLevel) {
             head.appendChild(el('span', 'st-ctoc-badge', `H${entry.headingLevel}`));
         }
 
         const detail = el('div', 'st-ctoc-item-detail');
-        let tailEl = null;
+        item.append(head, detail);
 
         // 筛选覆盖全部楼层，只为实际展示的条目提取高亮片段。
         const snippets = queryLower ? buildSearchSnippets(entry, queryLower) : null;
@@ -1958,58 +1956,33 @@
                 }
             }
         } else {
-            if (entry.detailSource === 'quote') {
-                detail.classList.add('is-quote');
+            const isQuote = entry.quoteStartLine >= 0;
+            if (isQuote) detail.classList.add('is-quote');
+            const tail = !queryLower && prefs.showTail ? getTailPreview(entry) : '';
+            if (tail) {
+                detail.classList.add('has-tail');
+                item.appendChild(el('div', 'st-ctoc-item-tail', tail));
             }
-            let detailText = entry.detail;
-            if (!queryLower && prefs.showTail) {
-                const tail = getTailPreview(entry);
-                if (tail) {
-                    detail.classList.add('has-tail');
-                    if (entry.detailSource === 'text') {
-                        const dLines = detailText.split('\n');
-                        if (dLines.length >= 2) {
-                            const lastClean = dLines[dLines.length - 1].replace(/…$/, '');
-                            const tailClean = tail.replace(/…$/, '');
-                            const probe = lastClean.slice(0, 24);
-                            if (probe && tailClean.startsWith(probe) && (probe.length >= 8 || lastClean === tailClean)) {
-                                detailText = dLines.slice(0, -1).join('\n');
-                            }
-                        }
-                    }
-                    tailEl = el('div', 'st-ctoc-item-tail', tail);
-                }
-            }
+            const detailText = tail && !isQuote ? omitRepeatedTail(entry.detail, tail) : entry.detail;
             appendHighlightedText(detail, detailText, queryLower);
         }
-
-        item.appendChild(head);
-        item.appendChild(detail);
-        if (tailEl) item.appendChild(tailEl);
         return item;
     }
 
-    // 保留相同的首尾区间，避免单楼更新或追加消息导致整页离开 DOM、焦点丢失。
-    function syncListItems(nodes) {
-        const old = listEl.children;
-        let start = 0;
-        let oldEnd = old.length;
-        let newEnd = nodes.length;
-        while (start < oldEnd && start < newEnd && old[start] === nodes[start]) start++;
-        while (oldEnd > start && newEnd > start && old[oldEnd - 1] === nodes[newEnd - 1]) {
-            oldEnd--;
-            newEnd--;
-        }
-        if (start === oldEnd && start === newEnd) return;
-        const anchor = old[oldEnd] || null;
-        if (start === 0 && !anchor) {
-            listEl.replaceChildren(...nodes);
+    // 复用的楼层保持原有相对顺序。即使多处同时修改，也不会移除中间未变的节点。
+    function syncListItems(nextCache, reused) {
+        if (!reused) {
+            listEl.replaceChildren(...nextCache.values());
             return;
         }
-        while (oldEnd > start) old[--oldEnd].remove();
-        const frag = hostDoc.createDocumentFragment();
-        for (let i = start; i < newEnd; i++) frag.appendChild(nodes[i]);
-        listEl.insertBefore(frag, anchor);
+        for (const [entry, node] of itemNodeCache) {
+            if (!nextCache.has(entry)) node.remove();
+        }
+        let cursor = listEl.firstElementChild;
+        for (const node of nextCache.values()) {
+            if (node === cursor) cursor = cursor.nextElementSibling;
+            else listEl.insertBefore(node, cursor);
+        }
     }
 
     function renderCurrentPage({ scrollTop = false } = {}) {
@@ -2020,28 +1993,18 @@
 
         const isPaginated = shown > PAGE_THRESHOLD;
         const totalPages = isPaginated ? Math.ceil(shown / PAGE_SIZE) : 1;
-        let activePage = 0;
-        let startIdx = 0;
-        let endIdx = shown;
-
-        if (isPaginated) {
-            activePage = clamp(getActivePageIndex(), 0, totalPages - 1);
-            if (isFilteredView()) {
-                filteredPage = activePage;
-            } else {
-                browsePage = activePage;
-            }
-            startIdx = activePage * PAGE_SIZE;
-            endIdx = Math.min(shown, startIdx + PAGE_SIZE);
-        }
+        const activePage = isPaginated ? clamp(getActivePageIndex(), 0, totalPages - 1) : 0;
+        if (isPaginated) setActivePageIndex(activePage);
+        const startIdx = activePage * PAGE_SIZE;
+        const endIdx = isPaginated ? Math.min(shown, startIdx + PAGE_SIZE) : shown;
 
         renderedRangeStart = startIdx;
         renderedRangeEnd = endIdx;
         syncPagerUI(isPaginated, activePage, totalPages);
 
-        const nodes = [];
         const numericTarget = numericQuery();
-        const prevCache = itemNodeCacheQuery === queryLower && itemNodeCacheTail === prefs.showTail ? itemNodeCache : null;
+        const showTail = !queryLower && prefs.showTail;
+        const prevCache = itemNodeCacheQuery === queryLower && itemNodeCacheTail === showTail ? itemNodeCache : null;
         const nextCache = new Map();
         if (shown === 0) {
             let emptyText = '当前筛选下暂无楼层';
@@ -2052,20 +2015,21 @@
             } else if (prefs.onlyHeadings) {
                 emptyText = '当前筛选下没有包含 Markdown 标题的章节';
             }
-            nodes.push(el('div', 'st-ctoc-empty', emptyText));
+            listEl.replaceChildren(el('div', 'st-ctoc-empty', emptyText));
         } else {
+            let reused = false;
             for (let mIdx = startIdx; mIdx < endIdx; mIdx++) {
                 const entry = lastMatches[mIdx];
-                const item = prevCache?.get(entry) || buildListItem(entry, queryLower, numericTarget);
-                nextCache.set(entry, item);
-                nodes.push(item);
+                const item = prevCache?.get(entry);
+                if (item) reused = true;
+                nextCache.set(entry, item || buildListItem(entry, queryLower, numericTarget));
             }
+            syncListItems(nextCache, reused);
         }
         itemNodeCache = nextCache;
-        itemNodeCacheTail = prefs.showTail;
+        itemNodeCacheTail = showTail;
         itemNodeCacheQuery = queryLower;
 
-        syncListItems(nodes);
         updateActiveHighlight();
         if (scrollTop) listEl.scrollTop = 0;
         const counts = [`共 ${total} 楼`, `${cachedChapters} 章`];
@@ -2117,13 +2081,16 @@
     function detectVisibleFloorId() {
         const chatEl = hostDoc.getElementById('chat');
         if (!chatEl) return null;
-        const mesNodes = chatEl.querySelectorAll('.mes[mesid]');
+        // 使用随 DOM 更新的集合，滚动时无需每帧重新生成整份楼层列表。
+        const mesNodes = chatEl.getElementsByClassName('mes');
         if (!mesNodes.length) return null;
 
         const containerRect = chatEl.getBoundingClientRect();
         const anchorY = containerRect.top + Math.min(140, containerRect.height * 0.25);
         const rectAt = (i) => {
-            const rect = mesNodes[i].getBoundingClientRect();
+            const node = mesNodes[i];
+            if (!node.hasAttribute('mesid')) return null;
+            const rect = node.getBoundingClientRect();
             return rect.height === 0 && rect.width === 0 ? null : rect;
         };
 
@@ -2159,9 +2126,9 @@
         return Number.isInteger(chosen) ? chosen : null;
     }
 
-    function syncActiveFloor({ followPageOnScroll = false, detected } = {}) {
+    function syncActiveFloor({ followPageOnScroll = false } = {}) {
         if (!listEl) return;
-        const chosen = detected !== undefined ? detected : detectVisibleFloorId();
+        const chosen = detectVisibleFloorId();
         if (chosen === null || chosen === activeMesId) return;
 
         // 仅当正文主动跨页滚动且此前激活楼层原本就在当前页时，无感跟随翻页（不打断用户手动翻页浏览）
@@ -2198,12 +2165,6 @@
         return new Promise((resolve) => setTimeout(resolve, ms));
     }
 
-    function restoreScrollBehaviorNow() {
-        if (!savedScrollBehavior) return;
-        savedScrollBehavior.el.style.scrollBehavior = savedScrollBehavior.value;
-        savedScrollBehavior = null;
-    }
-
     function probeChatSurfaceColor(chatEl) {
         const candidates = [chatEl, hostDoc.getElementById('sheld'), hostDoc.body];
         for (const el of candidates) {
@@ -2229,12 +2190,7 @@
         veilEl.style.width = `${Math.round(rect.width)}px`;
         veilEl.style.height = `${Math.round(rect.height)}px`;
 
-        const surfaceBg = probeChatSurfaceColor(chatEl);
-        if (surfaceBg) {
-            veilEl.style.backgroundColor = surfaceBg;
-        } else {
-            veilEl.style.backgroundColor = '';
-        }
+        veilEl.style.backgroundColor = probeChatSurfaceColor(chatEl);
         return veilEl;
     }
 
@@ -2260,7 +2216,6 @@
             activeJumpAbort = null;
             abort();
         }
-        restoreScrollBehaviorNow();
         if (veilEl) {
             veilEl.style.transition = '';
             veilEl.style.opacity = '0';
@@ -2358,7 +2313,7 @@
         }
 
         // 移动端抽屉占满全屏时，先收起面板再执行淡入淡出跳转
-        if ((hostWin.innerWidth || 1280) <= 1000 && prefs.mode !== 'float') {
+        if (narrowScreen.matches && prefs.mode !== 'float') {
             setOpen(false);
         }
 
@@ -2410,17 +2365,12 @@
             }
 
             // 3. 绕过 smooth 滚动，瞬时定位到目标楼层，并短暂抑制本次程序滚动触发的目录高亮回弹
-            if (!savedScrollBehavior || savedScrollBehavior.el !== chatEl) {
-                restoreScrollBehaviorNow();
-                savedScrollBehavior = { el: chatEl, value: chatEl.style.scrollBehavior };
-            }
-            chatEl.style.scrollBehavior = 'auto';
             const elRect = target.getBoundingClientRect();
             const chatRect = chatEl.getBoundingClientRect();
             const scrollTop = Math.max(0, elRect.top - chatRect.top + chatEl.scrollTop - 10);
             suppressScrollSyncUntil = Date.now() + 240;
-            chatEl.scrollTop = scrollTop;
-            restoreScrollBehaviorNow();
+            // 仅本次定位使用瞬时滚动，保留宿主原有的滚动样式与优先级。
+            chatEl.scrollTo({ top: scrollTop, behavior: 'instant' });
 
             activeMesId = mesid;
             if (isFilteredView()) {
@@ -2450,7 +2400,6 @@
             await hideJumpVeil(mySeq);
         } catch (err) {
             console.warn('[ChapterTOC] 跳转楼层异常:', err);
-            restoreScrollBehaviorNow();
             await hideJumpVeil(mySeq);
         }
     }
@@ -2524,6 +2473,7 @@
 
     function teardown() {
         if (disposed) return;
+        flushFloatResize();
         disposed = true;
         isDragging = false;
         isBookmarkDragging = false;
@@ -2532,7 +2482,6 @@
         detachQuickBarObserver();
         clearTimeout(refreshTimer);
         clearTimeout(searchTimer);
-        clearTimeout(resizeSaveTimer);
         clearTimeout(mountRetryTimer);
         if (resizeRaf !== null) {
             hostWin.cancelAnimationFrame(resizeRaf);
@@ -2540,20 +2489,11 @@
         }
         clearFlashHighlight();
         detachChatScrollListener();
-        restoreScrollBehaviorNow();
-
-        if (mountObserver) {
-            mountObserver.disconnect();
-            mountObserver = null;
-        }
-        if (panelResizeObserver) {
-            panelResizeObserver.disconnect();
-            panelResizeObserver = null;
-        }
-        if (iconClassObserver) {
-            iconClassObserver.disconnect();
-            iconClassObserver = null;
-        }
+        mountObserver?.disconnect();
+        panelResizeObserver?.disconnect();
+        iconClassObserver?.disconnect();
+        if (isEmbeddedIframe) window.removeEventListener('pagehide', teardown);
+        stopWatchingDrawer();
 
         for (const { eventSource, name, handler } of boundEvents) {
             offEvent(eventSource, name, handler);
