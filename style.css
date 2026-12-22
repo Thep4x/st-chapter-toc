@@ -622,9 +622,17 @@ body.st-ctoc-replace-right #right-nav-panel {
 
 .st-ctoc-snippet-line {
     display: block;
+    margin: 0 -4px;
+    padding: 1px 4px;
+    border-radius: 4px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    transition: background-color 110ms ease;
+}
+
+.st-ctoc-snippet-line:hover {
+    background-color: rgba(128, 128, 128, 0.14);
 }
 
 /* 楼层末尾最后一自然段开头预览（单行显示，超出不显示） */
@@ -785,6 +793,51 @@ body.st-ctoc-replace-right #right-nav-panel {
     animation: st-ctoc-flash-pulse 1.15s ease-out 1;
 }
 
+/* 正文内关键词短暂高亮：优先使用无 DOM 侵入的 Custom Highlight API，不支持时回退浮层 */
+::highlight(st-ctoc-hit) {
+    background-color: var(--st-ctoc-hit-bg, Highlight);
+    color: var(--st-ctoc-hit-fg, HighlightText);
+}
+
+#st-chapter-toc-hit-overlay {
+    position: fixed;
+    pointer-events: none;
+    overflow: hidden;
+    z-index: 3000;
+}
+
+@keyframes st-ctoc-hit-fade {
+    0%, 72% {
+        opacity: 1;
+    }
+    100% {
+        opacity: 0;
+    }
+}
+
+.st-ctoc-hit-box,
+.st-ctoc-hit-summary {
+    --_hit: var(--st-ctoc-hit-bg, var(--SmartThemeQuoteColor, Highlight));
+}
+
+.st-ctoc-hit-box {
+    position: absolute;
+    border-radius: 3px;
+    background-color: rgba(225, 138, 36, 0.34);
+    background-color: color-mix(in srgb, var(--_hit) 38%, transparent);
+    outline: 1px solid rgba(225, 138, 36, 0.65);
+    outline-color: color-mix(in srgb, var(--_hit) 68%, transparent);
+    animation: st-ctoc-hit-fade 1.85s ease-out forwards;
+}
+
+.st-ctoc-hit-summary {
+    border-radius: 4px;
+    outline: 2px solid var(--SmartThemeQuoteColor, Highlight);
+    outline-offset: 1px;
+    background-color: rgba(225, 138, 36, 0.16);
+    background-color: color-mix(in srgb, var(--_hit) 22%, transparent);
+}
+
 /* 触屏放大点击区，保留入口、停靠、刷新与关闭的单击操作。 */
 @media (pointer: coarse), screen and (max-width: 1000px) {
     #st-chapter-toc-panel { --st-ctoc-control: 38px; }
@@ -887,10 +940,14 @@ body.st-ctoc-replace-right #right-nav-panel {
 
 @media (prefers-reduced-motion: reduce) {
     #st-chapter-toc-panel button,
-    #st-chapter-toc-bookmark { transition: none; }
+    #st-chapter-toc-bookmark,
+    .st-ctoc-snippet-line { transition: none; }
     .mes.st-ctoc-flash {
         animation: none;
         outline: 1px solid var(--SmartThemeQuoteColor, currentColor);
         outline-offset: -1px;
+    }
+    .st-ctoc-hit-box {
+        animation: none;
     }
 }

@@ -786,6 +786,166 @@ async function navigation(browser) {
     await finish();
 }
 
+async function keywordJump(browser, embedded) {
+    const { page, finish } = await openFixture(browser, 1360, 800, embedded);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.evaluate(() => {
+        const filler = Array.from({ length: 18 }, (_, i) => `第${i + 1}段日常铺垫文字，海风吹过港口长堤。`);
+        const seg1 = '前文铺垫，他*轻***声**说道：去*远*方看海。';
+        const seg2 = '海岸边再次提到远方与潮汐的故事。';
+        const seg3 = '最终章节末尾终于抵达远方。';
+        const detailsRaw = '<details><summary>折叠线索</summary><p>箱底藏着密室钥匙。</p></details>';
+        const longMes = [
+            '## 长章节 · 港口夜话',
+            ...filler,
+            seg1,
+            ...filler,
+            seg2,
+            ...filler,
+            seg3,
+            ...filler,
+            detailsRaw,
+        ].join('\n');
+        setChat(20);
+        context.chat[4].mes = longMes;
+        context.chat[6].mes = '## 顶部关键词章节\n开头立刻出现锚点词，下面继续叙事。';
+
+        const makeParas = (lines) => lines.map(line => `<p style="margin:24px 0;line-height:28px">${line}</p>`).join('');
+        const mes4 = document.querySelector('#chat .mes[mesid="4"]');
+        mes4.innerHTML =
+            '<details class="mes_reasoning_details"><summary>Thought</summary><div class="mes_reasoning">远方</div></details>' +
+            '<div class="mes_text">' +
+            '<h2>长章节 · 港口夜话</h2>' +
+            '<div style="display:none">隐藏的远方</div>' +
+            makeParas(filler) +
+            '<p style="margin:24px 0;line-height:28px" data-hit="1">前文铺垫，他<em>轻</em><strong>声</strong>说道：去<em>远</em><span>方</span>看海。</p>' +
+            makeParas(filler) +
+            '<p style="margin:24px 0;line-height:28px" data-hit="2">海岸边再次提到远方与潮汐的故事。</p>' +
+            makeParas(filler) +
+            '<p style="margin:24px 0;line-height:28px" data-hit="3">最终章节末尾终于抵达远方。</p>' +
+            makeParas(filler) +
+            '<details data-folded><summary style="margin:24px 0;line-height:28px">折叠线索</summary><p>箱底藏着密室钥匙。</p></details>' +
+            '</div>';
+
+        const mes6 = document.querySelector('#chat .mes[mesid="6"]');
+        mes6.innerHTML = '<div class="mes_text"><h2>顶部关键词章节</h2><p>开头立刻出现锚点词，下面继续叙事。</p></div>';
+        emit('MESSAGE_EDITED');
+    });
+
+    await page.click(icon);
+    await page.fill(search, '远方');
+    await page.waitForSelector('.st-ctoc-item[data-mesid="4"] .is-multi-snippet');
+    const lines = page.locator('.st-ctoc-item[data-mesid="4"] .st-ctoc-snippet-line');
+    assert.equal(await lines.count(), 3);
+
+    const readHitMetrics = (hitAttr) => page.evaluate((attr) => {
+        const chat = document.getElementById('chat');
+        const chatRect = chat.getBoundingClientRect();
+        const p = document.querySelector(`#chat .mes[mesid="4"] [data-hit="${attr}"]`);
+        const pRect = p.getBoundingClientRect();
+        const hl = CSS.highlights?.get('st-ctoc-hit');
+        const range = hl ? hl.values().next().value : null;
+        const rRect = range ? range.getBoundingClientRect() : null;
+        return {
+            relTop: Math.round(pRect.top - chatRect.top),
+            chatHeight: Math.round(chatRect.height),
+            hlText: range ? range.toString() : null,
+            hlNearP: rRect ? Math.abs(rRect.top - pRect.top) < 12 : false,
+            domMarks: document.querySelectorAll('#chat .mes_text mark').length,
+            scrollTop: Math.round(chat.scrollTop),
+        };
+    }, hitAttr);
+
+    // 1. 点击第 2 条片段：跳到第 2 处，位于视口靠上并保留上文，无侵入高亮正文词
+    await lines.nth(1).click();
+    const hit2 = await readHitMetrics('2');
+    assert.ok(hit2.relTop >= 70 && hit2.relTop <= 210, `第 2 处命中应位于靠上留上文区，实际 ${hit2.relTop}`);
+    assert.equal(hit2.hlText, '远方');
+    assert.equal(hit2.hlNearP, true);
+    assert.equal(hit2.domMarks, 0, '不应向正文 .mes_text 插入 mark 节点');
+
+    // 2. 点击第 1 条片段：跨 <em>远</em><span>方</span> 节点准确命中并向上回跳
+    await lines.nth(0).click();
+    const hit1 = await readHitMetrics('1');
+    assert.ok(hit1.relTop >= 70 && hit1.relTop <= 210, `第 1 处命中应位于靠上留上文区，实际 ${hit1.relTop}`);
+    assert.ok(hit1.scrollTop < hit2.scrollTop, '点击第 1 处应滚回第 2 处上方');
+    assert.equal(hit1.hlText, '远方');
+    assert.equal(hit1.hlNearP, true);
+
+    // 3. 点击第 3 条片段：向下跳到第 3 处
+    await lines.nth(2).click();
+    const hit3 = await readHitMetrics('3');
+    assert.ok(hit3.relTop >= 70 && hit3.relTop <= 210, `第 3 处命中应位于靠上留上文区，实际 ${hit3.relTop}`);
+    assert.ok(hit3.scrollTop > hit2.scrollTop, '点击第 3 处应滚到第 2 处下方');
+    assert.equal(hit3.hlText, '远方');
+    assert.equal(hit3.hlNearP, true);
+
+    // 4. 关键词高亮在短暂持续后自动消失
+    await page.waitForFunction(() => !CSS.highlights?.has('st-ctoc-hit'), null, { timeout: 3000 });
+
+    // 5. 关键词位于楼层顶部附近时，不向上越过该楼层顶边露出上一楼
+    await page.fill(search, '锚点词');
+    await page.waitForSelector('.st-ctoc-item[data-mesid="6"]');
+    await page.click('.st-ctoc-item[data-mesid="6"]');
+    const topFloor = await page.evaluate(() => {
+        const chat = document.getElementById('chat');
+        const mes = document.querySelector('#chat .mes[mesid="6"]');
+        const hl = CSS.highlights?.get('st-ctoc-hit');
+        const range = hl ? hl.values().next().value : null;
+        return {
+            mesTop: Math.round(mes.getBoundingClientRect().top - chat.getBoundingClientRect().top),
+            hlText: range ? range.toString() : null,
+        };
+    });
+    assert.equal(topFloor.mesTop, 10, '楼层开头附近的关键词应停在楼层顶边，不露出上一楼');
+    assert.equal(topFloor.hlText, '锚点词');
+
+    // 6. 关键词仅存在于折叠的 <details> 内时，定位并提示其 <summary> 且不强行展开
+    await page.fill(search, '密室钥匙');
+    await page.waitForSelector('.st-ctoc-item[data-mesid="4"]');
+    await page.click('.st-ctoc-item[data-mesid="4"]');
+    const folded = await page.evaluate(() => {
+        const details = document.querySelector('#chat .mes[mesid="4"] details[data-folded]');
+        const summary = details.querySelector('summary');
+        const chatRect = document.getElementById('chat').getBoundingClientRect();
+        const sRect = summary.getBoundingClientRect();
+        return {
+            open: details.open,
+            highlighted: summary.classList.contains('st-ctoc-hit-summary'),
+            inView: sRect.top >= chatRect.top && sRect.bottom <= chatRect.bottom,
+        };
+    });
+    assert.deepEqual(folded, { open: false, highlighted: true, inView: true });
+
+    // 7. 宿主不支持 Custom Highlight API 时，回退浮层高亮并在正文滚动时自动清除
+    await page.evaluate(() => {
+        Object.defineProperty(window, 'Highlight', { value: undefined, configurable: true });
+    });
+    await page.fill(search, '远方');
+    await page.waitForSelector('.st-ctoc-item[data-mesid="4"] .is-multi-snippet');
+    await lines.nth(1).click();
+    await page.waitForSelector('#st-chapter-toc-hit-overlay .st-ctoc-hit-box');
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    assert.equal(await page.locator('#st-chapter-toc-hit-overlay .st-ctoc-hit-box').count(), 1, '跳转自身触发的异步 scroll 不应误清浮层');
+    await page.evaluate(() => {
+        const chat = document.getElementById('chat');
+        chat.scrollTop += 12;
+        chat.dispatchEvent(new Event('scroll'));
+    });
+    await page.waitForSelector('#st-chapter-toc-hit-overlay', { state: 'detached' });
+
+    // 8. 卸载清理不残留根样式变量与高亮状态
+    await page.evaluate(() => window.__stChapterTocCleanup());
+    const rootClean = await page.evaluate(() => ({
+        bg: document.documentElement.style.getPropertyValue('--st-ctoc-hit-bg'),
+        fg: document.documentElement.style.getPropertyValue('--st-ctoc-hit-fg'),
+        overlays: document.querySelectorAll('#st-chapter-toc-hit-overlay, .st-ctoc-hit-summary').length,
+    }));
+    assert.deepEqual(rootClean, { bg: '', fg: '', overlays: 0 });
+    console.log(embedded ? 'JSON' : '原生', '楼层内关键词精准定位、多命中跳转、折叠块与无侵入高亮通过');
+    await finish();
+}
+
 async function runGroup(checks) {
     const browser = process.argv.includes('--webkit')
         ? await webkit.launch({ headless: true })
@@ -824,6 +984,8 @@ async function runGroup(checks) {
     await runGroup(async browser => {
         await contentAndSearch(browser, false);
         await contentAndSearch(browser, true);
+        await keywordJump(browser, false);
+        await keywordJump(browser, true);
         for (const embedded of [false, true]) await entriesAndLifecycle(browser, embedded);
         await navigation(browser);
     });

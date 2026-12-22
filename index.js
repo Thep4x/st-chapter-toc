@@ -16,6 +16,8 @@
     const QR_BTN_ID = 'st-chapter-toc-qr-btn';
     const PANEL_ID = 'st-chapter-toc-panel';
     const VEIL_ID = 'st-chapter-toc-veil';
+    const HIT_OVERLAY_ID = 'st-chapter-toc-hit-overlay';
+    const HIT_HIGHLIGHT_NAME = 'st-ctoc-hit';
     const STYLE_ID = 'st-chapter-toc-style';
     const CSS_HANDOFF_KEY = '__stChapterTocCss';
     const CLEANUP_KEY = '__stChapterTocCleanup';
@@ -97,6 +99,10 @@
     let resizeSaveTimer = null;
     let flashTimer = null;
     let flashTarget = null;
+    let keywordHighlightTimer = null;
+    let keywordHighlightOverlay = null;
+    let keywordSummaryTarget = null;
+    let keywordOverlayCleanup = null;
     let scrollRaf = null;
     let mountObserver = null;
     let mountRetryTimer = null;
@@ -451,6 +457,16 @@
         if (!themeSynced.bot) themeSynced.bot = syncOneBubbleRole(false, 'bot');
     }
 
+    function setRootHighlightVars(bg, fg) {
+        const rootStyle = hostDoc.documentElement?.style;
+        if (!rootStyle) return;
+        for (const [prop, val] of [['--st-ctoc-hit-bg', bg], ['--st-ctoc-hit-fg', fg]]) {
+            if (rootStyle.getPropertyValue(prop) === val) continue;
+            if (val) rootStyle.setProperty(prop, val);
+            else rootStyle.removeProperty(prop);
+        }
+    }
+
     // 返回 true 表示已从正文 .mes_text 采样；仅采到 #chat / body 兜底时返回 false 以便楼层渲染后重试
     function syncSelectionHighlightColors() {
         if (!panelEl) return false;
@@ -461,8 +477,12 @@
         try {
             const sel = hostWin.getComputedStyle(probe, '::selection');
             const hasBg = isVisibleColor(sel?.backgroundColor);
-            setPanelVar('mark-bg', hasBg ? sel.backgroundColor : '');
-            setPanelVar('mark-fg', hasBg && isVisibleColor(sel?.color) ? sel.color : '');
+            const bg = hasBg ? sel.backgroundColor : '';
+            const rawFg = hasBg ? (isVisibleColor(sel?.color) ? sel.color : readComputed(probe)?.color) : '';
+            const fg = isVisibleColor(rawFg) ? rawFg : '';
+            setPanelVar('mark-bg', bg);
+            setPanelVar('mark-fg', fg);
+            setRootHighlightVars(bg, fg);
         } catch (_) {
             // 不支持伪元素样式探测时自动回退 CSS Highlight/HighlightText
         }
@@ -819,7 +839,7 @@
             if (end < nextStart) snippet += '…';
             previousEnd = end;
             start = nextStart;
-            return snippet;
+            return { text: snippet, pos };
         });
     }
 
@@ -1234,7 +1254,10 @@
             if (e.repeat) return;
             commitSearch();
             const first = lastMatches[renderedRangeStart];
-            if (searchQuery && first) jumpToFloor(first.index);
+            if (searchQuery && first) {
+                const keywordTarget = first.index === numericQuery() ? null : buildKeywordJumpTarget(first.index);
+                jumpToFloor(first.index, keywordTarget);
+            }
         });
     }
 
@@ -1356,9 +1379,15 @@
             const item = e.target.closest?.('.st-ctoc-item');
             if (!item || !listEl.contains(item)) return;
             const mesid = Number(item.dataset.mesid);
-            if (Number.isInteger(mesid) && mesid >= 0) {
-                jumpToFloor(mesid);
-            }
+            if (!Number.isInteger(mesid) || mesid < 0) return;
+            const snippetLine = e.target.closest?.('.st-ctoc-snippet-line');
+            const rawPos = snippetLine?.dataset.hitPos ?? item.dataset.hitPos;
+            const hitPos = rawPos !== undefined ? Number(rawPos) : null;
+            const isFloorNumJump = !snippetLine && mesid === numericQuery();
+            const keywordTarget = isFloorNumJump
+                ? null
+                : buildKeywordJumpTarget(mesid, Number.isInteger(hitPos) ? hitPos : null);
+            jumpToFloor(mesid, keywordTarget);
         });
         panelEl.appendChild(listEl);
 
@@ -1873,6 +1902,9 @@
         if (flashTarget && flashTarget.isConnected === false) {
             clearFlashHighlight();
         }
+        if (keywordSummaryTarget && keywordSummaryTarget.isConnected === false) {
+            clearKeywordHighlight();
+        }
         // 同一条消息常触发多次事件。内容未变化时只同步主题与当前阅读位置。
         if (changed || ensureActivePage || !listEl.firstChild) renderList({ ensureActivePage });
         else updateActiveHighlight();
@@ -1964,13 +1996,15 @@
         // 筛选覆盖全部楼层，只为实际展示的条目提取高亮片段。
         const snippets = queryLower ? buildSearchSnippets(entry, queryLower) : null;
         if (snippets?.length) {
+            item.dataset.hitPos = String(snippets[0].pos);
             if (snippets.length === 1) {
-                appendHighlightedText(detail, snippets[0], queryLower);
+                appendHighlightedText(detail, snippets[0].text, queryLower);
             } else {
                 detail.classList.add('is-multi-snippet');
                 for (const seg of snippets) {
                     const lineEl = el('div', 'st-ctoc-snippet-line');
-                    appendHighlightedText(lineEl, seg, queryLower);
+                    lineEl.dataset.hitPos = String(seg.pos);
+                    appendHighlightedText(lineEl, seg.text, queryLower);
                     detail.appendChild(lineEl);
                 }
             }
@@ -2196,6 +2230,13 @@
         return '';
     }
 
+    function setBoxRect(el, left, top, width, height) {
+        el.style.left = `${Math.round(left)}px`;
+        el.style.top = `${Math.round(top)}px`;
+        el.style.width = `${Math.round(width)}px`;
+        el.style.height = `${Math.round(height)}px`;
+    }
+
     function ensureJumpVeil(chatEl) {
         if (!veilEl) {
             veilEl = hostDoc.getElementById(VEIL_ID);
@@ -2207,10 +2248,7 @@
             hostDoc.body.appendChild(veilEl);
         }
         const rect = chatEl.getBoundingClientRect();
-        veilEl.style.left = `${Math.round(rect.left)}px`;
-        veilEl.style.top = `${Math.round(rect.top)}px`;
-        veilEl.style.width = `${Math.round(rect.width)}px`;
-        veilEl.style.height = `${Math.round(rect.height)}px`;
+        setBoxRect(veilEl, rect.left, rect.top, rect.width, rect.height);
 
         veilEl.style.backgroundColor = probeChatSurfaceColor(chatEl);
         return veilEl;
@@ -2327,7 +2365,389 @@
         }
     }
 
-    async function jumpToFloor(mesid) {
+    const SKIP_DOM_TAGS = new Set([
+        'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'TEXTAREA', 'SELECT', 'OPTION', 'SVG', 'IFRAME',
+        'THINK', 'THINKING', 'THOUGHT', 'REASONING',
+    ]);
+    const BLOCK_DOM_TAGS = new Set([
+        'ADDRESS', 'ARTICLE', 'ASIDE', 'BLOCKQUOTE', 'DD', 'DETAILS', 'DIALOG', 'DIV', 'DL', 'DT',
+        'FIELDSET', 'FIGCAPTION', 'FIGURE', 'FOOTER', 'FORM', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6',
+        'HEADER', 'HGROUP', 'HR', 'LI', 'MAIN', 'NAV', 'OL', 'P', 'PRE', 'SECTION', 'SUMMARY',
+        'TABLE', 'TBODY', 'TD', 'TFOOT', 'TH', 'THEAD', 'TR', 'UL',
+    ]);
+
+    function readMatchContext(lower, pos, qLen) {
+        return {
+            before: lower.slice(Math.max(0, pos - 36), pos).replace(/\s+/g, ' '),
+            after: lower.slice(pos + qLen, pos + qLen + 36).replace(/\s+/g, ' '),
+        };
+    }
+
+    function buildKeywordJumpTarget(mesid, preferredHitPos = null) {
+        if (!searchQuery) return null;
+        const entry = currentEntries[mesid];
+        if (!entry) return null;
+        getFullPlainText(entry);
+        const lower = entry.fullPlainLower || '';
+        const qLen = searchQuery.length;
+        const pos = Number.isInteger(preferredHitPos) && preferredHitPos >= 0 && preferredHitPos < lower.length
+            ? preferredHitPos
+            : lower.indexOf(searchQuery);
+        if (pos < 0) return null;
+        const ctx = readMatchContext(lower, pos, qLen);
+        return {
+            query: searchQuery,
+            beforeCtx: ctx.before,
+            afterCtx: ctx.after,
+            ratio: pos / Math.max(1, lower.length),
+        };
+    }
+
+    function isInlineSpace(ch) {
+        return ch === ' ' || ch === '\t' || ch === '\u00A0';
+    }
+
+    function collectFloorTextMap(scanRoot) {
+        const lowerParts = [];
+        const segments = [];
+        let vLen = 0;
+        let prevWasSpace = true;
+        let lastWasBreak = true;
+
+        function pushBreak() {
+            if (!lastWasBreak && vLen > 0) {
+                lowerParts.push('\n');
+                vLen += 1;
+                prevWasSpace = true;
+                lastWasBreak = true;
+            }
+        }
+
+        function pushChunk(node, rawSlice, nStart, nEnd) {
+            if (!rawSlice) return;
+            const low = rawSlice.toLowerCase();
+            if (low.length === rawSlice.length) {
+                segments.push({ node, vStart: vLen, vEnd: vLen + low.length, nStart, nEnd });
+                lowerParts.push(low);
+                vLen += low.length;
+            } else {
+                for (let k = 0; k < rawSlice.length; k++) {
+                    const chLow = rawSlice[k].toLowerCase();
+                    if (!chLow) continue;
+                    segments.push({ node, vStart: vLen, vEnd: vLen + chLow.length, nStart: nStart + k, nEnd: nStart + k + 1 });
+                    lowerParts.push(chLow);
+                    vLen += chLow.length;
+                }
+            }
+            prevWasSpace = false;
+            lastWasBreak = false;
+        }
+
+        function pushTextNode(node) {
+            const raw = node.data;
+            if (!raw) return;
+            let i = 0;
+            const len = raw.length;
+            while (i < len) {
+                const ch = raw[i];
+                if (ch === '\r' || ch === '\n') {
+                    if (ch === '\r' && raw[i + 1] === '\n') i++;
+                    pushBreak();
+                    i++;
+                    continue;
+                }
+                if (isInlineSpace(ch)) {
+                    const runStart = i;
+                    while (i < len && isInlineSpace(raw[i])) i++;
+                    if (!prevWasSpace) {
+                        segments.push({ node, vStart: vLen, vEnd: vLen + 1, nStart: runStart, nEnd: i });
+                        lowerParts.push(' ');
+                        vLen += 1;
+                        prevWasSpace = true;
+                        lastWasBreak = false;
+                    }
+                    continue;
+                }
+                const chunkStart = i;
+                while (i < len && raw[i] !== '\r' && raw[i] !== '\n' && !isInlineSpace(raw[i])) i++;
+                pushChunk(node, raw.slice(chunkStart, i), chunkStart, i);
+            }
+        }
+
+        function walk(node) {
+            if (node.nodeType === 3) {
+                pushTextNode(node);
+                return;
+            }
+            if (node.nodeType !== 1) return;
+            const tag = node.tagName;
+            if (SKIP_DOM_TAGS.has(tag) || node.hidden || node.style?.display === 'none') return;
+            if (node.classList?.contains('mes_reasoning_details') || node.classList?.contains('mes_reasoning')) return;
+            if (tag === 'BR') {
+                pushBreak();
+                return;
+            }
+            const isBlock = BLOCK_DOM_TAGS.has(tag);
+            if (isBlock) pushBreak();
+            for (let child = node.firstChild; child; child = child.nextSibling) {
+                walk(child);
+            }
+            if (isBlock) pushBreak();
+        }
+
+        walk(scanRoot);
+        return { lower: lowerParts.join(''), segments };
+    }
+
+    function createRangeFromMap(segments, vStart, vEnd) {
+        if (!segments.length || vEnd <= vStart) return null;
+        let lo = 0;
+        let hi = segments.length - 1;
+        let startIdx = -1;
+        while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            if (segments[mid].vEnd > vStart) {
+                startIdx = mid;
+                hi = mid - 1;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        if (startIdx === -1 || segments[startIdx].vStart >= vEnd) return null;
+
+        let endIdx = startIdx;
+        if (vEnd > segments[startIdx].vEnd) {
+            lo = startIdx + 1;
+            hi = segments.length - 1;
+            while (lo <= hi) {
+                const mid = (lo + hi) >> 1;
+                if (segments[mid].vStart < vEnd) {
+                    endIdx = mid;
+                    lo = mid + 1;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+        }
+
+        const startSeg = segments[startIdx];
+        const endSeg = segments[endIdx];
+        const startLinear = startSeg.vEnd - startSeg.vStart === startSeg.nEnd - startSeg.nStart;
+        const endLinear = endSeg.vEnd - endSeg.vStart === endSeg.nEnd - endSeg.nStart;
+        const startOff = startLinear
+            ? startSeg.nStart + Math.max(0, vStart - startSeg.vStart)
+            : startSeg.nStart;
+        const endOff = endLinear
+            ? endSeg.nStart + Math.min(endSeg.vEnd - endSeg.vStart, vEnd - endSeg.vStart)
+            : endSeg.nEnd;
+
+        try {
+            const range = hostDoc.createRange();
+            range.setStart(startSeg.node, clamp(startOff, 0, startSeg.node.data.length));
+            range.setEnd(endSeg.node, clamp(endOff, 0, endSeg.node.data.length));
+            return range;
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function getClosedDetailsAncestor(node, stopAt) {
+        let cur = node.nodeType === 1 ? node : node.parentElement;
+        let closed = null;
+        while (cur && cur !== stopAt) {
+            const parent = cur.parentElement;
+            if (parent && parent.tagName === 'DETAILS' && !parent.open) {
+                const firstSummary = parent.querySelector(':scope > summary');
+                if (cur !== firstSummary) closed = parent;
+            }
+            cur = parent;
+        }
+        return closed;
+    }
+
+    function isElementHiddenByVisibility(el) {
+        const cs = el ? readComputed(el) : null;
+        return Boolean(cs && (cs.visibility === 'hidden' || cs.visibility === 'collapse'));
+    }
+
+    function inspectMatchRange(range, scanRoot) {
+        const closedDetails = getClosedDetailsAncestor(range.startContainer, scanRoot);
+        if (closedDetails) {
+            return { visible: false, rects: [], closedDetails };
+        }
+        const rects = Array.from(range.getClientRects()).filter(r => r.width > 0 && r.height > 0);
+        if (!rects.length) {
+            return { visible: false, rects: [], closedDetails: null };
+        }
+        const el = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+        if (isElementHiddenByVisibility(el)) {
+            return { visible: false, rects: [], closedDetails: null };
+        }
+        return { visible: true, rects, closedDetails: null };
+    }
+
+    function countCommonSuffix(a, b) {
+        let i = a.length - 1;
+        let j = b.length - 1;
+        let n = 0;
+        while (i >= 0 && j >= 0 && a[i] === b[j]) {
+            n++;
+            i--;
+            j--;
+        }
+        return n;
+    }
+
+    function countCommonPrefix(a, b) {
+        const len = Math.min(a.length, b.length);
+        let n = 0;
+        while (n < len && a[n] === b[n]) n++;
+        return n;
+    }
+
+    function findKeywordInFloor(target, keywordTarget) {
+        const query = keywordTarget?.query;
+        if (!query) return null;
+        const scanRoot = target.querySelector('.mes_text') || target;
+        const { lower, segments } = collectFloorTextMap(scanRoot);
+        if (!lower || !segments.length) return null;
+
+        const qLen = query.length;
+        const positions = [];
+        let cursor = 0;
+        while (cursor <= lower.length - qLen && positions.length < 5000) {
+            const pos = lower.indexOf(query, cursor);
+            if (pos === -1) break;
+            positions.push(pos);
+            cursor = pos + qLen;
+        }
+        if (!positions.length) return null;
+
+        let candidates;
+        if (positions.length === 1) {
+            candidates = [{ pos: positions[0], ctxScore: 0, ratioDiff: 0 }];
+        } else {
+            const totalLen = Math.max(1, lower.length);
+            const targetBefore = keywordTarget.beforeCtx || '';
+            const targetAfter = keywordTarget.afterCtx || '';
+            const targetRatio = keywordTarget.ratio ?? 0;
+            candidates = positions.map((pos) => {
+                const ctx = readMatchContext(lower, pos, qLen);
+                const ctxScore = countCommonSuffix(ctx.before, targetBefore) + countCommonPrefix(ctx.after, targetAfter);
+                return { pos, ctxScore, ratioDiff: Math.abs(pos / totalLen - targetRatio) };
+            });
+            candidates.sort((a, b) => (b.ctxScore - a.ctxScore) || (a.ratioDiff - b.ratioDiff) || (a.pos - b.pos));
+        }
+
+        let bestClosed = null;
+        const maxChecks = Math.min(candidates.length, 60);
+        for (let i = 0; i < maxChecks; i++) {
+            const cand = candidates[i];
+            const range = createRangeFromMap(segments, cand.pos, cand.pos + qLen);
+            if (!range) continue;
+            const info = inspectMatchRange(range, scanRoot);
+            if (info.visible) {
+                if (bestClosed && bestClosed.ctxScore >= cand.ctxScore + 4) {
+                    return bestClosed.result;
+                }
+                return { range, rect: info.rects[0], summaryEl: null };
+            }
+            if (info.closedDetails && !bestClosed) {
+                const summaryEl = info.closedDetails.querySelector(':scope > summary') || info.closedDetails;
+                const sRect = summaryEl.getBoundingClientRect();
+                if (sRect.width > 0 && sRect.height > 0 && !isElementHiddenByVisibility(summaryEl)) {
+                    bestClosed = {
+                        ctxScore: cand.ctxScore,
+                        result: { range: null, rect: sRect, summaryEl },
+                    };
+                }
+            }
+        }
+        return bestClosed ? bestClosed.result : null;
+    }
+
+    function clearKeywordHighlight() {
+        clearTimeout(keywordHighlightTimer);
+        keywordHighlightTimer = null;
+        try {
+            hostWin.CSS?.highlights?.delete?.(HIT_HIGHLIGHT_NAME);
+        } catch (_) {
+            // 忽略不支持 Custom Highlight API 的宿主
+        }
+        if (keywordSummaryTarget) {
+            keywordSummaryTarget.classList.remove('st-ctoc-hit-summary');
+            keywordSummaryTarget = null;
+        }
+        if (keywordOverlayCleanup) {
+            const cleanup = keywordOverlayCleanup;
+            keywordOverlayCleanup = null;
+            cleanup();
+        }
+        if (keywordHighlightOverlay) {
+            keywordHighlightOverlay.remove();
+            keywordHighlightOverlay = null;
+        }
+    }
+
+    function showKeywordOverlay(range, chatEl) {
+        const chatRect = chatEl.getBoundingClientRect();
+        const rects = Array.from(range.getClientRects()).filter(r => r.width > 0 && r.height > 0);
+        if (!rects.length) return false;
+        const overlay = hostDoc.createElement('div');
+        overlay.id = HIT_OVERLAY_ID;
+        overlay.setAttribute('aria-hidden', 'true');
+        setBoxRect(overlay, chatRect.left, chatRect.top, chatRect.width, chatRect.height);
+        for (const r of rects) {
+            const box = el('div', 'st-ctoc-hit-box');
+            setBoxRect(box, r.left - chatRect.left - 1, r.top - chatRect.top - 1, r.width + 2, r.height + 2);
+            overlay.appendChild(box);
+        }
+        hostDoc.body.appendChild(overlay);
+        keywordHighlightOverlay = overlay;
+        const startScrollTop = chatEl.scrollTop;
+        const onScroll = () => {
+            if (Math.abs(chatEl.scrollTop - startScrollTop) >= 2) {
+                clearKeywordHighlight();
+            }
+        };
+        chatEl.addEventListener('scroll', onScroll, { passive: true });
+        hostWin.addEventListener('resize', clearKeywordHighlight, { passive: true, once: true });
+        keywordOverlayCleanup = () => {
+            chatEl.removeEventListener('scroll', onScroll);
+            hostWin.removeEventListener('resize', clearKeywordHighlight);
+        };
+        return true;
+    }
+
+    function showKeywordHighlight(match, chatEl, reducedMotion) {
+        clearKeywordHighlight();
+        if (!match) return;
+        const duration = reducedMotion ? 1500 : 1850;
+        if (match.summaryEl) {
+            keywordSummaryTarget = match.summaryEl;
+            match.summaryEl.classList.add('st-ctoc-hit-summary');
+            keywordHighlightTimer = setTimeout(clearKeywordHighlight, duration);
+            return;
+        }
+        if (!match.range) return;
+        let shown = false;
+        if (typeof hostWin.Highlight === 'function' && typeof hostWin.CSS?.highlights?.set === 'function') {
+            try {
+                hostWin.CSS.highlights.set(HIT_HIGHLIGHT_NAME, new hostWin.Highlight(match.range));
+                shown = true;
+            } catch (_) {
+                shown = false;
+            }
+        }
+        if (!shown) {
+            shown = showKeywordOverlay(match.range, chatEl);
+        }
+        if (shown) {
+            keywordHighlightTimer = setTimeout(clearKeywordHighlight, duration);
+        }
+    }
+
+    async function jumpToFloor(mesid, keywordTarget = null) {
         const chatEl = hostDoc.getElementById('chat');
         if (!chatEl) {
             notifyInfo(`未能定位到第 #${mesid} 楼：未找到聊天容器`);
@@ -2341,11 +2761,13 @@
 
         const startChat = getContext()?.chat || null;
         cancelActiveJump();
+        clearKeywordHighlight();
         const mySeq = jumpSeq;
+        const reducedMotion = Boolean(hostWin.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
 
         try {
             // 1. 使用与当前正文背景同色的轻柔遮罩淡入（避免改写 #chat opacity 触发 backdrop-filter 闪跳）
-            if (!hostWin.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+            if (!reducedMotion) {
                 const veil = ensureJumpVeil(chatEl);
                 veil.style.transition = '';
                 veil.style.opacity = '0';
@@ -2386,10 +2808,17 @@
                 return;
             }
 
-            // 3. 绕过 smooth 滚动，瞬时定位到目标楼层，并短暂抑制本次程序滚动触发的目录高亮回弹
+            // 3. 绕过 smooth 滚动，瞬时定位到目标楼层（或在搜索态下精准定位到楼层内关键词靠上位置）
             const elRect = target.getBoundingClientRect();
             const chatRect = chatEl.getBoundingClientRect();
-            const scrollTop = Math.max(0, elRect.top - chatRect.top + chatEl.scrollTop - 10);
+            const floorScrollTop = Math.max(0, elRect.top - chatRect.top + chatEl.scrollTop - 10);
+            const keywordMatch = keywordTarget ? findKeywordInFloor(target, keywordTarget) : null;
+            let scrollTop = floorScrollTop;
+            if (keywordMatch?.rect) {
+                const contextOffset = Math.round(clamp(chatRect.height * 0.22, Math.min(72, chatRect.height * 0.32), 180));
+                const hitScrollTop = keywordMatch.rect.top - chatRect.top + chatEl.scrollTop - contextOffset;
+                scrollTop = Math.max(floorScrollTop, hitScrollTop);
+            }
             suppressScrollSyncUntil = Date.now() + 240;
             // 仅本次定位使用瞬时滚动，保留宿主原有的滚动样式与优先级。
             try {
@@ -2421,7 +2850,7 @@
                 if (isOpen) scrollTocToActive();
             }
 
-            // 4. 柔和淡出遮罩，并对目标楼层施加极淡的背景提示（保留楼层原有底色防闪透）
+            // 4. 柔和淡出遮罩，对目标楼层施加极淡的背景提示，并在关键词命中时短暂高亮对应正文词句
             clearFlashHighlight();
             flashTarget = target;
             const origBg = readComputed(target)?.backgroundColor;
@@ -2431,6 +2860,9 @@
             void target.offsetWidth;
             target.classList.add('st-ctoc-flash');
             flashTimer = setTimeout(clearFlashHighlight, 1250);
+            if (keywordMatch) {
+                showKeywordHighlight(keywordMatch, chatEl, reducedMotion);
+            }
 
             await hideJumpVeil(mySeq);
         } catch (err) {
@@ -2476,6 +2908,7 @@
                     resetPaginationState();
                     cachedChapters = 0;
                     clearFlashHighlight();
+                    clearKeywordHighlight();
                     if (listEl) listEl.replaceChildren();
                     if (pagerEl) pagerEl.classList.remove('is-visible');
                     if (statusEl && isOpen) statusEl.textContent = '加载中…';
@@ -2523,6 +2956,8 @@
             resizeRaf = null;
         }
         clearFlashHighlight();
+        clearKeywordHighlight();
+        setRootHighlightVars('', '');
         detachChatScrollListener();
         mountObserver?.disconnect();
         panelResizeObserver?.disconnect();
