@@ -867,10 +867,15 @@ body.st-ctoc-replace-right #right-nav-panel {
         .st-ctoc-actions .st-ctoc-btn { width: min((100cqi - 120px) / 7, var(--st-ctoc-control)); }
     }
     @container (max-width: 280px) {
-        .st-ctoc-footer-actions .st-ctoc-btn,
+        .st-ctoc-footer-actions .st-ctoc-btn { width: 28px; }
         .st-ctoc-filter-btn { width: 32px; }
-        .st-ctoc-footer { padding-inline: 6px; }
+        .st-ctoc-footer { padding-inline: 6px; gap: 4px; }
     }
+}
+
+/* 桌面端最窄侧栏/浮窗（240px）下收紧底栏留白，避免长数字统计贴近按钮。 */
+@container (max-width: 260px) {
+    .st-ctoc-footer { padding-inline: 6px; gap: 4px; }
 }
 
 /* 小尺寸平板横屏时允许侧栏在原有 240px 下限内再收窄少许。 */
@@ -885,6 +890,7 @@ body.st-ctoc-replace-right #right-nav-panel {
     .st-ctoc-actions { flex: 1; gap: 0; }
     .st-ctoc-actions .st-ctoc-btn { width: calc(100% / 7); }
     .st-ctoc-footer { flex-wrap: wrap; justify-content: center; gap: 2px; }
+    .st-ctoc-footer-actions { gap: 1px; }
 }
 
 /* 移动端/窄屏适配：对齐 SillyTavern mobile-styles.css */

@@ -946,6 +946,116 @@ async function keywordJump(browser, embedded) {
     await finish();
 }
 
+async function sortOrder(browser, embedded) {
+    const { page, finish, load } = await openFixture(browser, 1360, 800, embedded);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const sortBtn = page.locator('.st-ctoc-footer-actions button:has(.fa-arrow-down-1-9, .fa-arrow-down-9-1)');
+    const ids = () => page.locator(items).evaluateAll(nodes => nodes.map(n => n.dataset.mesid));
+
+    await page.click(icon);
+    assert.equal(await sortBtn.getAttribute('aria-pressed'), 'false');
+    assert.equal(await sortBtn.locator('.fa-arrow-down-1-9').count(), 1);
+    assert.equal(await page.locator(items).first().getAttribute('data-mesid'), '0');
+    assert.equal(await page.locator(items).last().getAttribute('data-mesid'), '19');
+
+    // 先滚到中部，切换倒序后应立即反序并回到列表顶部且写入偏好
+    await page.locator('.st-ctoc-list').evaluate(el => { el.scrollTop = 320; });
+    await sortBtn.click();
+    assert.equal(await sortBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(await sortBtn.locator('.fa-arrow-down-9-1').count(), 1);
+    assert.equal(await page.locator(items).first().getAttribute('data-mesid'), '19');
+    assert.equal(await page.locator(items).last().getAttribute('data-mesid'), '0');
+    assert.equal(await page.locator('.st-ctoc-list').evaluate(el => el.scrollTop), 0);
+    assert.equal(await page.evaluate(k => JSON.parse(localStorage.getItem(k)).reverseOrder, prefsKey), true);
+
+    // 重新加载页面后仍保持倒序记忆
+    await load();
+    await page.click(icon);
+    assert.equal(await sortBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(await sortBtn.locator('.fa-arrow-down-9-1').count(), 1);
+    assert.equal(await page.locator(items).first().getAttribute('data-mesid'), '19');
+    assert.equal(await page.locator(items).last().getAttribute('data-mesid'), '0');
+
+    // 筛选与纯数字检索：精确楼层号保持置顶，其余命中按倒序排列
+    await page.evaluate(() => {
+        context.chat[5].mes = '提及 12 号港口';
+        context.chat[18].mes = '再次提及 12 号灯塔';
+        document.querySelector('[title="刷新目录"]').click();
+    });
+    await page.fill(search, '12');
+    await page.waitForSelector('.is-floor-match');
+    assert.deepEqual(await ids(), ['12', '18', '5']);
+    await page.fill(search, '');
+    await page.locator('.st-ctoc-filter-btn').nth(0).click();
+    assert.deepEqual((await ids()).slice(0, 3), ['19', '17', '15']);
+    await page.locator('.st-ctoc-filter-btn').nth(0).click();
+
+    // 长对话分页：倒序下第 1 页为最新楼层，追加消息增量复用，跳转与定位页码正确
+    await page.evaluate(() => setChat(2202, 2175));
+    await page.waitForSelector('.st-ctoc-pager.is-visible');
+    const select = page.locator('.st-ctoc-page-select');
+    assert.equal(await select.inputValue(), '0');
+    assert.match(await select.locator('option').first().textContent(), /#2201–#1502/);
+    assert.match(await select.locator('option').last().textContent(), /#101–#0/);
+    assert.equal(await page.locator(items).first().getAttribute('data-mesid'), '2201');
+    assert.equal(await page.locator(items).last().getAttribute('data-mesid'), '1502');
+
+    const appendInfo = await page.evaluate(() => {
+        const selectEl = document.querySelector('.st-ctoc-page-select');
+        const list = document.querySelector('.st-ctoc-list');
+        const firstOpt = selectEl.options[0];
+        const observer = new MutationObserver(() => {});
+        observer.observe(list, { childList: true });
+        context.chat.push({ is_user: false, name: '讲述者', mes: '## 最新章\n新楼层正文' });
+        document.querySelector('[title="刷新目录"]').click();
+        const removed = observer.takeRecords().reduce((sum, r) => sum + r.removedNodes.length, 0);
+        observer.disconnect();
+        return { sameOption: firstOpt === selectEl.options[0], removed };
+    });
+    assert.deepEqual(appendInfo, { sameOption: true, removed: 1 });
+    assert.match(await select.locator('option').first().textContent(), /#2202–#1503/);
+    assert.equal(await page.locator(items).first().getAttribute('data-mesid'), '2202');
+
+    // 搜索态下跳转到 #12 后清空搜索，应落到倒序中 #12 所在的末页
+    await page.evaluate(() => setChat(2203, 0));
+    await page.waitForSelector('.st-ctoc-pager.is-visible');
+    await page.fill(search, '12');
+    await page.waitForSelector('.is-floor-match');
+    await page.locator(items).first().click();
+    await page.waitForSelector('.mes[mesid="12"].st-ctoc-flash');
+    await page.fill(search, '');
+    assert.equal(await select.inputValue(), '3');
+    assert.equal(await page.locator('.st-ctoc-item.is-active').getAttribute('data-mesid'), '12');
+
+    // 底部快捷跳转：0 楼（末页）与最新楼层（首页）及当前阅读定位
+    await page.click('.fa-angles-down');
+    await page.waitForSelector('.mes[mesid="2202"].st-ctoc-flash');
+    assert.equal(await select.inputValue(), '0');
+    await page.click('.fa-angles-up');
+    await page.waitForSelector('.mes[mesid="0"].st-ctoc-flash');
+    assert.equal(await select.inputValue(), '3');
+    await page.evaluate(() => {
+        const chat = document.querySelector('#chat');
+        const target = chat.querySelector('[mesid="900"]');
+        chat.scrollTop += target.getBoundingClientRect().top - chat.getBoundingClientRect().top - 80;
+    });
+    await page.click('.fa-crosshairs');
+    assert.equal(await select.inputValue(), '1');
+    assert.equal(await page.locator('.st-ctoc-item.is-active').getAttribute('data-mesid'), '900');
+    await checkControls(page);
+
+    // 再次点击同一按钮切回正序并记住状态
+    await sortBtn.click();
+    assert.equal(await sortBtn.getAttribute('aria-pressed'), 'false');
+    assert.equal(await sortBtn.locator('.fa-arrow-down-1-9').count(), 1);
+    assert.equal(await select.inputValue(), '0');
+    assert.match(await select.locator('option').first().textContent(), /#0–#699/);
+    assert.equal(await page.locator(items).first().getAttribute('data-mesid'), '0');
+    assert.equal(await page.evaluate(k => JSON.parse(localStorage.getItem(k)).reverseOrder, prefsKey), false);
+    console.log(embedded ? 'JSON' : '原生', '楼层正序/倒序切换、状态记忆、检索与分页通过');
+    await finish();
+}
+
 async function runGroup(checks) {
     const browser = process.argv.includes('--webkit')
         ? await webkit.launch({ headless: true })
@@ -984,6 +1094,8 @@ async function runGroup(checks) {
     await runGroup(async browser => {
         await contentAndSearch(browser, false);
         await contentAndSearch(browser, true);
+        await sortOrder(browser, false);
+        await sortOrder(browser, true);
         await keywordJump(browser, false);
         await keywordJump(browser, true);
         for (const embedded of [false, true]) await entriesAndLifecycle(browser, embedded);

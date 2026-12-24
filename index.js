@@ -35,6 +35,7 @@
         roleFilter: 'all',
         onlyHeadings: false,
         showTail: false,
+        reverseOrder: false,
         x: null,
         y: null,
         width: 340,
@@ -143,6 +144,7 @@
     let highlightedItem = null;
     let itemNodeCacheTail = false;
     let itemNodeCacheQuery = '';
+    let itemNodeCacheReverse = false;
 
     const prefs = loadPrefs();
     let drawerEl = null;
@@ -162,6 +164,7 @@
     let userFilterBtn = null;
     let charFilterBtn = null;
     let headingFilterBtn = null;
+    let sortOrderBtn = null;
     let tailToggleBtn = null;
     let statusEl = null;
     let dockModeBtn = null;
@@ -208,6 +211,7 @@
                 if (VALID_ROLE_FILTERS.includes(parsed.roleFilter)) merged.roleFilter = parsed.roleFilter;
                 if (typeof parsed.onlyHeadings === 'boolean') merged.onlyHeadings = parsed.onlyHeadings;
                 if (typeof parsed.showTail === 'boolean') merged.showTail = parsed.showTail;
+                if (typeof parsed.reverseOrder === 'boolean') merged.reverseOrder = parsed.reverseOrder;
                 if (Number.isFinite(parsed.x)) merged.x = parsed.x;
                 if (Number.isFinite(parsed.y)) merged.y = parsed.y;
                 if (Number.isFinite(parsed.width) && parsed.width >= 240) merged.width = Math.round(parsed.width);
@@ -927,6 +931,19 @@
         setPressed(headingFilterBtn, prefs.onlyHeadings);
     }
 
+    function syncSortButtonUI() {
+        if (!sortOrderBtn) return;
+        const rev = prefs.reverseOrder;
+        const icon = sortOrderBtn.firstElementChild;
+        if (icon) icon.className = `fa-solid ${rev ? 'fa-arrow-down-9-1' : 'fa-arrow-down-1-9'}`;
+        const title = rev
+            ? '当前：倒序显示（最新→0楼，点击切换正序）'
+            : '当前：正序显示（0楼→最新，点击切换倒序）';
+        sortOrderBtn.title = title;
+        sortOrderBtn.setAttribute('aria-label', title);
+        setPressed(sortOrderBtn, rev);
+    }
+
     function syncEntryOpenVisuals() {
         const visible = isOpen && !coveringDrawerObserver;
         for (const btn of [iconEl, bookmarkEl, qrBtnEl]) {
@@ -1420,6 +1437,17 @@
         footerActions.appendChild(makeIconButton('fa-solid fa-angles-down', '跳到最新楼层', () => {
             if (currentEntries.length > 0) jumpToFloor(currentEntries[currentEntries.length - 1].index);
         }));
+        sortOrderBtn = makeIconButton('fa-solid fa-arrow-down-1-9', '切换楼层正序/倒序显示', () => {
+            prefs.reverseOrder = !prefs.reverseOrder;
+            syncSortButtonUI();
+            savePrefs();
+            browsePage = 0;
+            browsePageInitialized = currentEntries.length > PAGE_THRESHOLD;
+            filteredPage = 0;
+            renderList({ scrollTop: true });
+        });
+        syncSortButtonUI();
+        footerActions.appendChild(sortOrderBtn);
         tailToggleBtn = makeButton({
             className: 'st-ctoc-footer-toggle',
             label: '结尾',
@@ -1826,8 +1854,9 @@
 
     function findMatchIndexByMesId(mesid) {
         if (!Number.isInteger(mesid) || mesid < 0 || lastMatches.length === 0) return -1;
-        if (!isFilteredView() && lastMatches[mesid]?.index === mesid) {
-            return mesid;
+        if (!isFilteredView()) {
+            const idx = prefs.reverseOrder ? lastMatches.length - 1 - mesid : mesid;
+            if (lastMatches[idx]?.index === mesid) return idx;
         }
         return lastMatches.findIndex(entry => entry.index === mesid);
     }
@@ -1864,7 +1893,9 @@
         for (let p = 0; p < totalPages; p++) {
             const start = p * PAGE_SIZE;
             const end = Math.min(lastMatches.length, start + PAGE_SIZE);
-            const range = filtered ? `${start + 1}–${end} 项` : `#${start}–#${end - 1}`;
+            const range = filtered
+                ? `${start + 1}–${end} 项`
+                : `#${lastMatches[start].index}–#${lastMatches[end - 1].index}`;
             const text = `第 ${p + 1}/${totalPages} 页 · ${range}`;
             if (!options[p]) pageSelectEl.add(new hostWin.Option(text, String(p)));
             else if (options[p].textContent !== text) options[p].textContent = text;
@@ -1927,10 +1958,24 @@
     function renderList({ ensureActivePage = false, scrollTop = false } = {}) {
         if (!listEl || !statusEl) return;
         const numericTarget = numericQuery();
-        lastMatches = isFilteredView()
-            ? currentEntries.filter(entry => matchEntry(entry, searchQuery, numericTarget))
-            : currentEntries;
-        // 只有一条精确楼层匹配需要置顶，其余结果保持楼层顺序。
+        if (isFilteredView()) {
+            const matched = [];
+            if (prefs.reverseOrder) {
+                for (let i = currentEntries.length - 1; i >= 0; i--) {
+                    const entry = currentEntries[i];
+                    if (matchEntry(entry, searchQuery, numericTarget)) matched.push(entry);
+                }
+            } else {
+                for (let i = 0; i < currentEntries.length; i++) {
+                    const entry = currentEntries[i];
+                    if (matchEntry(entry, searchQuery, numericTarget)) matched.push(entry);
+                }
+            }
+            lastMatches = matched;
+        } else {
+            lastMatches = prefs.reverseOrder ? currentEntries.slice().reverse() : currentEntries;
+        }
+        // 只有一条精确楼层匹配需要置顶，其余结果保持当前排序方向。
         if (numericTarget !== null) {
             const idx = findMatchIndexByMesId(numericTarget);
             if (idx > 0) lastMatches.unshift(lastMatches.splice(idx, 1)[0]);
@@ -1944,7 +1989,7 @@
                 browsePage = Math.floor(activeIdx / PAGE_SIZE);
                 browsePageInitialized = true;
             } else if (!browsePageInitialized) {
-                browsePage = totalPages - 1;
+                browsePage = prefs.reverseOrder ? 0 : totalPages - 1;
                 browsePageInitialized = true;
             }
         }
@@ -2060,6 +2105,7 @@
 
         const numericTarget = numericQuery();
         const showTail = !queryLower && prefs.showTail;
+        const orderChanged = itemNodeCacheReverse !== prefs.reverseOrder;
         const prevCache = itemNodeCacheQuery === queryLower && itemNodeCacheTail === showTail ? itemNodeCache : null;
         const nextCache = new Map();
         if (shown === 0) {
@@ -2080,11 +2126,12 @@
                 if (item) reused = true;
                 nextCache.set(entry, item || buildListItem(entry, queryLower, numericTarget));
             }
-            syncListItems(nextCache, reused);
+            syncListItems(nextCache, reused && !orderChanged);
         }
         itemNodeCache = nextCache;
         itemNodeCacheTail = showTail;
         itemNodeCacheQuery = queryLower;
+        itemNodeCacheReverse = prefs.reverseOrder;
 
         updateActiveHighlight();
         if (scrollTop) listEl.scrollTop = 0;
@@ -2840,7 +2887,8 @@
             if (isFilteredView()) {
                 // 搜索/筛选态下显式跳转后同步底层浏览页码（不干扰当前筛选结果页）
                 if (currentEntries.length > PAGE_THRESHOLD) {
-                    browsePage = clamp(Math.floor(mesid / PAGE_SIZE), 0, Math.ceil(currentEntries.length / PAGE_SIZE) - 1);
+                    const browseIdx = prefs.reverseOrder ? currentEntries.length - 1 - mesid : mesid;
+                    browsePage = clamp(Math.floor(browseIdx / PAGE_SIZE), 0, Math.ceil(currentEntries.length / PAGE_SIZE) - 1);
                     browsePageInitialized = true;
                 }
                 updateActiveHighlight();
