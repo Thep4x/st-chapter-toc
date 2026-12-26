@@ -1073,11 +1073,13 @@ async function sortOrder(browser, embedded) {
     assert.equal(await select.inputValue(), '3');
     assert.equal(await page.locator('.st-ctoc-item.is-active').getAttribute('data-mesid'), '12');
 
-    // 底部快捷跳转：0 楼（末页）与最新楼层（首页）及当前阅读定位
-    await page.click('.fa-angles-down');
+    // 底部快捷跳转：倒序时最上(▲▲)跳最新楼层(首页)，最下(▼▼)跳 0 楼(末页)
+    assert.match(await page.locator('.st-ctoc-footer-actions button:has(.fa-angles-up)').getAttribute('title'), /最新/);
+    assert.match(await page.locator('.st-ctoc-footer-actions button:has(.fa-angles-down)').getAttribute('title'), /0 楼/);
+    await page.click('.fa-angles-up');
     await page.waitForSelector('.mes[mesid="2202"].st-ctoc-flash');
     assert.equal(await select.inputValue(), '0');
-    await page.click('.fa-angles-up');
+    await page.click('.fa-angles-down');
     await page.waitForSelector('.mes[mesid="0"].st-ctoc-flash');
     assert.equal(await select.inputValue(), '3');
     await page.evaluate(() => {
@@ -1090,13 +1092,21 @@ async function sortOrder(browser, embedded) {
     assert.equal(await page.locator('.st-ctoc-item.is-active').getAttribute('data-mesid'), '900');
     await checkControls(page);
 
-    // 再次点击同一按钮切回正序并记住状态
+    // 再次点击同一按钮切回正序并记住状态，同时最上/最下跳转恢复为 0 楼 / 最新楼层
     await sortBtn.click();
     assert.equal(await sortBtn.getAttribute('aria-pressed'), 'false');
     assert.equal(await sortBtn.locator('.fa-arrow-down-1-9').count(), 1);
+    assert.match(await page.locator('.st-ctoc-footer-actions button:has(.fa-angles-up)').getAttribute('title'), /0 楼/);
+    assert.match(await page.locator('.st-ctoc-footer-actions button:has(.fa-angles-down)').getAttribute('title'), /最新/);
     assert.equal(await select.inputValue(), '0');
     assert.match(await select.locator('option').first().textContent(), /#0–#699/);
     assert.equal(await page.locator(items).first().getAttribute('data-mesid'), '0');
+    await page.click('.fa-angles-down');
+    await page.waitForSelector('.mes[mesid="2202"].st-ctoc-flash');
+    assert.equal(await select.inputValue(), '3');
+    await page.click('.fa-angles-up');
+    await page.waitForSelector('.mes[mesid="0"].st-ctoc-flash');
+    assert.equal(await select.inputValue(), '0');
     assert.equal(await page.evaluate(k => JSON.parse(localStorage.getItem(k)).reverseOrder, prefsKey), false);
     console.log(embedded ? 'JSON' : '原生', '楼层正序/倒序切换、状态记忆、检索与分页通过');
     await finish();
@@ -1143,12 +1153,14 @@ async function themeOverlays(browser, embedded) {
             const iconRect = document.getElementById('st-chapter-toc-icon').getBoundingClientRect();
             const searchH = document.querySelector('.st-ctoc-search').getBoundingClientRect().height;
             const botBg = getComputedStyle(document.querySelector('.st-ctoc-item.is-assistant')).backgroundColor;
-            return { hitClose: closeBtn.contains(hit), iconWidth: iconRect.width, iconHeight: iconRect.height, iconTop: iconRect.top, searchH, botBg };
+            const userBg = getComputedStyle(document.querySelector('.st-ctoc-item.is-user')).backgroundColor;
+            return { hitClose: closeBtn.contains(hit), iconWidth: iconRect.width, iconHeight: iconRect.height, iconTop: iconRect.top, searchH, botBg, userBg };
         });
         assert.equal(clickable.hitClose, true, '关闭按钮不应被顶栏遮罩挡住');
         assert.ok(clickable.iconWidth < 36 && clickable.iconHeight <= 30 && clickable.iconTop >= 0, `顶栏纯图标应适配矮标题栏且不被 ::after 文字撑宽: ${JSON.stringify(clickable)}`);
         assert.equal(clickable.searchH, 28, '搜索框高度不应被全局 input 规则撑坏');
-        assert.equal(clickable.botBg, 'rgb(255, 255, 255)', '透明 .mes 气泡应回退 #chat 白底');
+        assert.equal(clickable.botBg, 'rgba(0, 0, 0, 0)', '透明无气泡的 .mes 应保持透明融于面板，不强行绘制横幅底色');
+        assert.equal(clickable.userBg, 'rgb(242, 246, 253)', '独立设置了气泡底色的用户 .mes 仍应准确镜像');
 
         await page.click('.fa-up-down-left-right');
         const flt = await page.locator(panel).boundingBox();
@@ -1305,6 +1317,24 @@ async function themeOverlays(browser, embedded) {
         await page.click('.st-ctoc-item[data-mesid="10"]');
         const stackedJumpTop = await page.evaluate(() => Math.round(document.querySelector('#chat .mes[mesid="10"]').getBoundingClientRect().top));
         assert.ok(stackedJumpTop >= 100, `双层固定顶栏下跳转楼层应避开 100px 遮罩，实际 ${stackedJumpTop}`);
+
+        // 透明平铺消息（仅设 border-bottom 分隔线 + 黑字正文）落在深色侧栏时：保持全透明无方框且字色自动保护为浅色可读
+        await page.addStyleTag({ content: `
+            .drawer-content { background: rgb(30, 32, 40) !important; color: rgb(240, 240, 240) !important; }
+            #chat { background: #ffffff !important; }
+            #chat .mes { background: transparent !important; border: none !important; border-bottom: 1px solid #cccccc !important; color: rgb(26, 26, 26) !important; }
+        ` });
+        await page.click('[title="刷新目录"]');
+        const flatTransparent = await page.evaluate(() => {
+            const item = document.querySelector('.st-ctoc-item.is-assistant');
+            const cs = getComputedStyle(item);
+            return {
+                bg: cs.backgroundColor,
+                bdVar: document.getElementById('st-chapter-toc-panel').style.getPropertyValue('--b-bd'),
+                color: cs.color,
+            };
+        });
+        assert.deepEqual(flatTransparent, { bg: 'rgba(0, 0, 0, 0)', bdVar: '', color: 'rgb(240, 240, 240)' });
 
         // 书签模式在目录关闭态下触发 SETTINGS_UPDATED 时应同步新主题底色
         await page.click('.fa-bookmark');

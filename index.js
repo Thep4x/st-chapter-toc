@@ -105,7 +105,7 @@
     const prefs = loadPrefs();
     let drawerEl, iconEl, bookmarkEl, qrBarEl, qrGroupEl, qrBtnEl, panelEl, veilEl;
     let listEl, pagerEl, pagePrevBtn, pageSelectEl, pageNextBtn, searchInputEl;
-    let userFilterBtn, charFilterBtn, headingFilterBtn, sortOrderBtn, tailToggleBtn;
+    let userFilterBtn, charFilterBtn, headingFilterBtn, jumpTopBtn, jumpBottomBtn, sortOrderBtn, tailToggleBtn;
     let statusEl, dockModeBtn, floatModeBtn, entryPosButtons = {};
 
     function getContext() {
@@ -175,7 +175,7 @@
         }
     }
 
-    const isVisibleColor = (c) => Boolean(c && c !== 'transparent' && !/(?:^rgba\([^)]*,\s*0|\/\s*0%?)\)$/i.test(c));
+    const isVisibleColor = (c) => Boolean(c && c !== 'transparent' && !/(?:^rgba\([^)]*,\s*0(?:\.0+)?|\/\s*0(?:\.0+)?%?)\)$/i.test(c));
     const hasBgImage = (cs) => Boolean(cs?.backgroundImage && cs.backgroundImage !== 'none');
     const hasSurface = (cs) => isVisibleColor(cs?.backgroundColor) || hasBgImage(cs);
     const isElementVisible = (cs) => Boolean(cs && cs.display !== 'none' && cs.visibility !== 'hidden' && pf(cs.opacity) > 0.01);
@@ -200,9 +200,9 @@
 
     const alphaColor = (info, alpha, fallback) => info ? `rgba(${info.r},${info.g},${info.b},${alpha})` : fallback;
 
-    function pickBorderColor(cs) {
+    function pickBorderColor(cs, sides = ['Top', 'Left', 'Right', 'Bottom']) {
         if (!cs) return '';
-        for (const s of ['Top', 'Left', 'Right', 'Bottom']) {
+        for (const s of sides) {
             if (pf(cs[`border${s}Width`]) > 0 && cs[`border${s}Style`] !== 'none' && isVisibleColor(cs[`border${s}Color`])) {
                 return cs[`border${s}Color`];
             }
@@ -482,8 +482,8 @@
                 for (const [k, vk] of BG_PROPS) vars[vk] = bgCs['background' + k];
             }
         } else {
-            const chatBg = readComputed(byId('chat'))?.backgroundColor;
-            if (isVisibleColor(chatBg)) vars.bg = chatBg;
+            // 正文消息本身无独立气泡底色时保持透明，直接透出目录面板背景，避免强行绘制横幅块
+            vars.bg = 'transparent';
         }
 
         const panelBlr = panelEl.style.backdropFilter || panelEl.style.webkitBackdropFilter || readComputed(panelEl)?.backdropFilter;
@@ -492,14 +492,18 @@
             const bd = cs.backdropFilter || cs.webkitBackdropFilter;
             if (!panelHasBlur && bd && bd !== 'none') vars.blr ||= bd;
             if (cs.boxShadow && cs.boxShadow !== 'none') vars.shd ||= cs.boxShadow;
-            vars.bd ||= pickBorderColor(cs);
+            // 无底色平铺主题常仅设 border-bottom/top 作为分隔线，仅镜像含左右盒边框的样式，避免套出四边方框
+            vars.bd ||= pickBorderColor(cs, bgCs ? undefined : ['Left', 'Right']);
         }
 
         const fgLayers = mesPara ? [readComputed(mesPara), ...layers] : layers;
-        vars.fg = fgLayers.find(cs => isVisibleColor(cs?.color))?.color;
-        if (!vars.bd && vars.bg && vars.bg === panelEl.style.backgroundColor) {
-            vars.bd = alphaColor(parseColorInfo(vars.fg), 0.14, 'color-mix(in srgb, currentColor 14%, transparent)');
+        let fg = fgLayers.find(cs => isVisibleColor(cs?.color))?.color;
+        if (!bgCs && fg) {
+            // 透明消息落在明暗相反的侧栏（如白纸正文+深色侧栏）时，若对比度不足则回退面板可读字色
+            const pBg = parseColorInfo(panelEl.style.backgroundColor), fInfo = parseColorInfo(fg);
+            if (pBg && pBg.a >= 0.4 && fInfo && abs(fInfo.luma - pBg.luma) < 55) fg = '';
         }
+        vars.fg = fg;
         for (const name of BUBBLE_VARS) setPanelVar(`${prefix}-${name}`, vars[name] || '');
         return true;
     }
@@ -827,6 +831,8 @@
         if (sortOrderBtn.firstElementChild) sortOrderBtn.firstElementChild.className = `fa-solid fa-arrow-down-${rev ? '9-1' : '1-9'}`;
         setAriaTitle(sortOrderBtn, rev ? '当前：倒序显示（最新→0楼，点击切换正序）' : '当前：正序显示（0楼→最新，点击切换倒序）');
         setPressed(sortOrderBtn, rev);
+        if (jumpTopBtn) setAriaTitle(jumpTopBtn, rev ? '跳到最新楼层（顶部）' : '跳到 0 楼');
+        if (jumpBottomBtn) setAriaTitle(jumpBottomBtn, rev ? '跳到 0 楼（底部）' : '跳到最新楼层');
     }
 
     function syncEntryOpenVisuals() {
@@ -1199,6 +1205,12 @@
         const footer = el('div', 'st-ctoc-footer');
         statusEl = el('span', 'st-ctoc-status', '共 0 楼', { role: 'status' });
         const footerActions = el('div', 'st-ctoc-footer-actions');
+        jumpTopBtn = makeIconButton('angles-up', '跳到 0 楼', () => {
+            if (currentEntries.length) jumpToFloor(prefs.reverseOrder ? currentEntries[currentEntries.length - 1].index : 0);
+        });
+        jumpBottomBtn = makeIconButton('angles-down', '跳到最新楼层', () => {
+            if (currentEntries.length) jumpToFloor(prefs.reverseOrder ? 0 : currentEntries[currentEntries.length - 1].index);
+        });
         sortOrderBtn = makeIconButton('arrow-down-1-9', '切换楼层正序/倒序显示', () => {
             prefs.reverseOrder = !prefs.reverseOrder;
             syncSortButtonUI();
@@ -1216,9 +1228,9 @@
         });
         setPressed(tailToggleBtn, prefs.showTail);
         footerActions.append(
-            makeIconButton('angles-up', '跳到 0 楼', () => { if (currentEntries.length) jumpToFloor(0); }),
+            jumpTopBtn,
             makeIconButton('crosshairs', '定位当前阅读楼层', () => { syncActiveFloor(); scrollTocToActive(true); }),
-            makeIconButton('angles-down', '跳到最新楼层', () => { if (currentEntries.length) jumpToFloor(currentEntries[currentEntries.length - 1].index); }),
+            jumpBottomBtn,
             sortOrderBtn, tailToggleBtn,
         );
         footer.append(statusEl, footerActions);
