@@ -528,6 +528,7 @@ async function positionMemory(browser, embedded) {
     await page.mouse.move(208, 132, { steps: 3 });
     await page.mouse.up();
     assert.deepEqual(await bounds(), { x: 200, y: 120, width: 382, height: 416 });
+    assert.equal(await page.locator(panel).evaluate(el => el.style.transform), '', '松手后应清空拖动 transform');
     await page.click('.fa-bookmark');
     const edge = await page.locator(bookmark).boundingBox();
     await page.mouse.move(edge.x + 12, edge.y + 16);
@@ -536,6 +537,7 @@ async function positionMemory(browser, embedded) {
     await page.mouse.up();
     const saved = await page.locator(bookmark).boundingBox();
     assert.equal(saved.x, 0);
+    assert.equal(await page.locator(bookmark).evaluate(el => el.style.transform), '', '书签松手后应清空拖动 transform');
     await page.evaluate(() => {
         Object.assign(document.querySelector('aside').style, { width: '410px', height: '432px' });
         window.__stChapterTocCleanup();
@@ -595,6 +597,38 @@ async function contentAndSearch(browser, embedded) {
     assert.equal(await page.locator(items).nth(10).locator('.st-ctoc-item-tail').textContent(), '末段文字');
     assert.equal(await page.locator(items).nth(11).locator('.st-ctoc-item-detail').textContent(), '正文首段');
     assert.equal(await page.locator(items).nth(11).locator('.st-ctoc-item-tail').textContent(), '正文末段');
+    // 切换「结尾」应就地更新卡片而不销毁重建按钮节点，关闭后再打开仍能还原正文与结尾
+    const inPlaceTail = await page.evaluate(() => {
+        const list = document.querySelector('.st-ctoc-list');
+        const btn = list.children[11];
+        btn.focus({ preventScroll: true });
+        const toggle = document.querySelector('.st-ctoc-footer-toggle');
+        toggle.click();
+        const offDetail = btn.querySelector('.st-ctoc-item-detail').textContent;
+        const offHasTail = Boolean(btn.querySelector('.st-ctoc-item-tail'));
+        toggle.click();
+        return {
+            sameNode: list.children[11] === btn,
+            keptFocus: document.activeElement === btn,
+            offDetail,
+            offHasTail,
+            onDetail: btn.querySelector('.st-ctoc-item-detail').textContent,
+            onTail: btn.querySelector('.st-ctoc-item-tail')?.textContent || '',
+        };
+    });
+    assert.deepEqual(inPlaceTail, {
+        sameNode: true, keptFocus: true, offDetail: '正文首段\n正文末段', offHasTail: false, onDetail: '正文首段', onTail: '正文末段',
+    });
+    // 递增前缀搜索与纯数字前缀搜索边界（"1" -> "12" 必须包含精确 12 楼）
+    await page.fill(search, '正文');
+    await page.waitForSelector('.st-ctoc-item[data-mesid="11"]');
+    await page.fill(search, '正文标题');
+    await page.waitForFunction(() => document.querySelectorAll('.st-ctoc-item').length === 1);
+    assert.equal(await first.getAttribute('data-mesid'), '10');
+    await page.fill(search, '1');
+    await page.waitForSelector('.st-ctoc-item[data-mesid="1"] .is-floor-match');
+    await page.fill(search, '12');
+    await page.waitForSelector('.st-ctoc-item[data-mesid="12"] .is-floor-match');
     await page.fill(search, '排除词');
     await page.waitForSelector('.st-ctoc-empty');
     await page.fill(search, '远方');
@@ -1193,6 +1227,17 @@ async function themeOverlays(browser, embedded) {
         }));
         assert.match(contrastVars.muted, /^rgba\(/, '未同步 --SmartThemeEmColor 的浅色美化应以兼容 rgba 自动修复次要字色对比度');
         assert.match(contrastVars.bd, /^rgba\(/, '未同步 --SmartThemeBorderColor 的浅色美化应以兼容 rgba 自动修复边框对比度');
+
+        // 面板已有毛玻璃时避免给每张卡片叠加嵌套 backdrop-filter；面板无毛玻璃时保留气泡毛玻璃镜像
+        await page.addStyleTag({ content: `
+            #chat .mes { backdrop-filter: blur(6px); }
+            .drawer-content { backdrop-filter: blur(8px) !important; }
+        ` });
+        await page.click('[title="刷新目录"]');
+        assert.equal(await page.locator(panel).evaluate(el => el.style.getPropertyValue('--b-blr')), '', '面板已有毛玻璃时卡片不应重复叠加模糊');
+        await page.addStyleTag({ content: `.drawer-content { backdrop-filter: none !important; }` });
+        await page.click('[title="刷新目录"]');
+        assert.equal(await page.locator(panel).evaluate(el => el.style.getPropertyValue('--b-blr')), 'blur(6px)', '面板无毛玻璃时应保留气泡毛玻璃镜像');
 
         await page.click('.st-ctoc-item[data-mesid="10"]');
         const mesTop = await page.evaluate(() => Math.round(document.querySelector('#chat .mes[mesid="10"]').getBoundingClientRect().top));

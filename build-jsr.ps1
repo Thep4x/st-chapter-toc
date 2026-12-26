@@ -125,6 +125,68 @@ function stripJs(src) {
     .join('\n');
 }
 
+// 将不含单引号与转义双引号的 JS 双引号字面量转为单引号，减少外层 JSON \" 转义体积；经 esbuild 往返校验确保 AST 完全等价
+function toSingleQuotes(src) {
+  let out = '', i = 0, prevSig = '';
+  const stack = [];
+  const regexPrev = '(,=:[!&|?{};+-*%<>~^';
+  while (i < src.length) {
+    const ch = src[i];
+    const inTpl = stack.length && stack[stack.length - 1] === 'tpl';
+    if (inTpl) {
+      if (ch === '\\') { out += src.slice(i, i + 2); i += 2; continue; }
+      if (ch === '`') { stack.pop(); out += ch; i++; prevSig = '`'; continue; }
+      if (ch === '$' && src[i + 1] === '{') { stack.push(0); out += '${'; i += 2; prevSig = '{'; continue; }
+      out += ch; i++; continue;
+    }
+    if (ch === '"' || ch === "'") {
+      let j = i + 1, hasSingle = false, hasEscQuote = false;
+      while (j < src.length && src[j] !== ch) {
+        if (src[j] === '\\') { if (src[j + 1] === '"') hasEscQuote = true; j += 2; continue; }
+        if (src[j] === "'") hasSingle = true;
+        j++;
+      }
+      const raw = src.slice(i, j + 1);
+      out += ch === '"' && !hasSingle && !hasEscQuote ? "'" + raw.slice(1, -1) + "'" : raw;
+      i = j + 1;
+      prevSig = ch;
+      continue;
+    }
+    if (ch === '`') { stack.push('tpl'); out += ch; i++; continue; }
+    if (ch === '/') {
+      const kw = /(?:return|typeof|case|in|of)\s*$/.test(src.slice(Math.max(0, i - 8), i));
+      if (!prevSig || regexPrev.includes(prevSig) || kw) {
+        let j = i + 1, inClass = false;
+        while (j < src.length) {
+          const c = src[j];
+          if (c === '\\') { j += 2; continue; }
+          if (c === '[') inClass = true;
+          else if (c === ']') inClass = false;
+          else if (c === '/' && !inClass) break;
+          j++;
+        }
+        j++;
+        while (/[a-z]/i.test(src[j] || '')) j++;
+        out += src.slice(i, j);
+        i = j;
+        prevSig = '/';
+        continue;
+      }
+    }
+    if (stack.length && typeof stack[stack.length - 1] === 'number') {
+      if (ch === '{') stack[stack.length - 1]++;
+      else if (ch === '}') {
+        if (stack[stack.length - 1] === 0) { stack.pop(); out += ch; i++; prevSig = '}'; continue; }
+        stack[stack.length - 1]--;
+      }
+    }
+    out += ch;
+    if (!/\s/.test(ch)) prevSig = ch;
+    i++;
+  }
+  return out;
+}
+
 // 只加载本项目安装的发布工具。缺少或不可用时保持原来的离线轻量打包方式。
 const esbuildPath = require('path').join(require('path').dirname(jsPath), 'node_modules', 'esbuild');
 let jsOut;
@@ -132,7 +194,11 @@ let cssOut;
 if (fs.existsSync(esbuildPath)) {
   try {
     const { transformSync } = require(esbuildPath);
-    jsOut = transformSync(js, { loader: 'js', minify: true, charset: 'utf8', target: 'es2021' }).code.trim();
+    const jsOpts = { loader: 'js', minify: true, charset: 'utf8', target: 'es2021' };
+    const jsNorm = { loader: 'js', minifyWhitespace: true, charset: 'utf8', target: 'es2021' };
+    jsOut = transformSync(js, jsOpts).code.trim();
+    const jsSingle = toSingleQuotes(jsOut);
+    if (jsSingle !== jsOut && transformSync(jsSingle, jsNorm).code.trim() === transformSync(jsOut, jsNorm).code.trim()) jsOut = jsSingle;
     cssOut = transformSync(css, {
       loader: 'css', minify: true, charset: 'utf8', target: ['safari15', 'chrome90', 'firefox90'],
     }).code.trim()
@@ -149,9 +215,12 @@ if (!cssOut) {
   jsOut = isLineStripSafe(js) ? stripJs(js) : js;
 }
 
+const cssLiteral = !/['\r\n\u2028\u2029]/.test(cssOut) ? "'" + cssOut.replace(/\\/g, '\\\\') + "'" : JSON.stringify(cssOut);
+if (vm.runInNewContext(cssLiteral) !== cssOut) throw new Error('CSS 字符串字面量往返校验失败。');
+
 const wrappedContent = [
   b64(headerB64),
-  'window.__stChapterTocCss = ' + JSON.stringify(cssOut) + ';',
+  'window.__stChapterTocCss=' + cssLiteral + ';',
   '',
   jsOut,
 ].join('\n');

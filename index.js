@@ -83,14 +83,14 @@
     const POPUP_Z_SEL = '#character_popup,#world_popup,#options,#extensionsMenu,#character_context_menu';
 
     let disposed = false, isOpen = false, activeMesId = null;
-    let refreshTimer = null, searchTimer = null, resizeSaveTimer = null, flashTimer = null, keywordHighlightTimer = null;
+    let refreshTimer = null, searchTimer = null, resizeSaveTimer = null, flashTimer = null, keywordHighlightTimer = null, indexReleaseTimer = null;
     let flashTarget = null, keywordHighlightOverlay = null, keywordSummaryTarget = null, keywordOverlayCleanup = null;
     let scrollRaf = null, resizeRaf = null, mountRetryTimer = null, quickBarSyncTimer = null;
     let mountObserver = null, panelResizeObserver = null, chromeResizeObserver = null;
     let iconClassObserver = null, coveringDrawerObserver = null, quickBarObserver = null;
     let isDragging = false, isBookmarkDragging = false, windowResizePending = false;
     let chatScrollEl = null, searchQuery = '', jumpSeq = 0, activeJumpAbort = null, suppressScrollSyncUntil = 0;
-    let cachedChapters = 0, boundEvents = [], domListeners = [], currentEntries = [], lastMatches = [];
+    let cachedChapters = 0, boundEvents = [], domListeners = [], currentEntries = [], lastMatches = [], lastMatchState = null;
     let browsePage = 0, filteredPage = 0, browsePageInitialized = false, renderedRangeStart = 0;
     let lastWindowWidth = hostWin.innerWidth, bookmarkWidth = 0, bookmarkHeight = 0;
     let safeBounds = { left: 0, top: 0, right: hostWin.innerWidth, bottom: hostWin.innerHeight, width: hostWin.innerWidth, height: hostWin.innerHeight };
@@ -486,9 +486,11 @@
             if (isVisibleColor(chatBg)) vars.bg = chatBg;
         }
 
+        const panelBlr = panelEl.style.backdropFilter || panelEl.style.webkitBackdropFilter || readComputed(panelEl)?.backdropFilter;
+        const panelHasBlur = Boolean(panelBlr && panelBlr !== 'none');
         for (const cs of layers) {
             const bd = cs.backdropFilter || cs.webkitBackdropFilter;
-            if (bd && bd !== 'none') vars.blr ||= bd;
+            if (!panelHasBlur && bd && bd !== 'none') vars.blr ||= bd;
             if (cs.boxShadow && cs.boxShadow !== 'none') vars.shd ||= cs.boxShadow;
             vars.bd ||= pickBorderColor(cs);
         }
@@ -662,6 +664,9 @@
 
     function getTailPreview(entry) {
         if (entry.tail !== null) return entry.tail;
+        if (!entry.rawMes || (entry.quoteStartLine < 0 && !entry.rawMes.includes('\n') && !entry.rawMes.includes('<'))) {
+            return (entry.tail = '');
+        }
         const { text: stripped } = stripNonVisibleBlocks(entry.rawMes);
         if (!stripped) return (entry.tail = '');
         const lines = stripped.split(/\r?\n/), outside = [], fence = { char: '', len: 0 };
@@ -1003,7 +1008,7 @@
     }
 
     function bindBookmarkDrag(btn) {
-        let origLeft = 0, origTop = 0, dragW = 0, dragH = 0, suppressClickUntil = 0;
+        let origLeft = 0, origTop = 0, dragW = 0, dragH = 0, dragX = 0, dragY = 0, suppressClickUntil = 0;
         addDomListener(btn, 'click', (e) => {
             e.stopPropagation();
             if (Date.now() < suppressClickUntil) { suppressClickUntil = 0; return; }
@@ -1012,23 +1017,27 @@
         bindPointerDrag(btn, {
             threshold: 6,
             onStart(_, started) {
-                if (!started) { const r = getRect(btn); origLeft = r.left; origTop = r.top; return; }
+                if (!started) { const r = getRect(btn); origLeft = dragX = r.left; origTop = dragY = r.top; return; }
                 isBookmarkDragging = true;
                 btn.classList.add('is-dragging');
                 btn.classList.remove('edge-top', 'edge-bottom', 'edge-left', 'edge-right');
                 dragW = btn.offsetWidth;
                 dragH = btn.offsetHeight;
+                setPosition(btn, origLeft, origTop);
             },
             onMove(dx, dy) {
                 const { left, top, width, height } = safeBounds;
-                setPosition(btn, clamp(origLeft + dx, left, left + width - dragW), clamp(origTop + dy, top, top + height - dragH));
+                dragX = clamp(round(origLeft + dx), left, left + width - dragW);
+                dragY = clamp(round(origTop + dy), top, top + height - dragH);
+                btn.style.transform = `translate3d(${dragX - origLeft}px,${dragY - origTop}px,0)`;
             },
             onEnd(wasMoved, e) {
                 if (!wasMoved) return;
                 isBookmarkDragging = false;
                 suppressClickUntil = Date.now() + 120;
-                const { left, top, width: vw, height: vh } = safeBounds, r = getRect(btn);
-                const cx = r.left + r.width / 2 - left, cy = r.top + r.height / 2 - top;
+                const { left, top, width: vw, height: vh } = safeBounds;
+                const cx = dragX + dragW / 2 - left, cy = dragY + dragH / 2 - top;
+                btn.style.transform = '';
                 btn.classList.remove('is-dragging');
                 if (e?.type === 'pointercancel') { applyBookmarkPosition(); return; }
                 const edge = [['left', cx], ['right', vw - cx], ['top', cy], ['bottom', vh - cy]].sort((a, b) => a[1] - b[1])[0][0];
@@ -1085,8 +1094,12 @@
         addDomListener(searchInputEl, 'input', e => {
             if (composing || e.isComposing) return;
             clearTimeout(searchTimer);
-            if (searchInputEl.value.trim()) searchTimer = setTimeout(commitSearch, 60);
-            else commitSearch();
+            if (searchInputEl.value.trim()) {
+                const delay = currentEntries.length > 800 ? 140 : currentEntries.length > 300 ? 100 : 60;
+                searchTimer = setTimeout(commitSearch, delay);
+            } else {
+                commitSearch();
+            }
         });
         addDomListener(searchInputEl, 'keydown', e => {
             if (e.key !== 'Enter' || composing || e.isComposing || e.keyCode === 229) return;
@@ -1400,35 +1413,43 @@
         });
     }
 
-    function placeFloat(x, y, rect) {
+    function clampFloatPos(x, y, rect) {
         const { left: minX, width, height, top } = floatBounds;
-        setPosition(
-            panelEl,
+        return [
             clamp(round(x), minX, max(minX, floor(minX + width - rect.width))),
             clamp(round(y), top, max(top, floor(top + height - rect.height))),
-        );
+        ];
     }
 
+    const placeFloat = (x, y, rect) => setPosition(panelEl, ...clampFloatPos(x, y, rect));
+
     function bindFloatDrag(handle) {
-        let origin = null;
+        let origin = null, dragX = 0, dragY = 0;
         bindPointerDrag(handle, {
             threshold: 3,
             canStart: (e) => prefs.mode === 'float' && !isDragging && !e.target.closest?.('button, input, select, textarea, a'),
             onStart(e, started) {
                 if (started) return;
                 origin = getRect(panelEl);
+                dragX = origin.left;
+                dragY = origin.top;
                 isDragging = true;
                 panelEl.classList.add('st-ctoc-dragging');
                 e.preventDefault();
             },
-            onMove: (dx, dy) => placeFloat(origin.left + dx, origin.top + dy, origin),
+            onMove(dx, dy) {
+                [dragX, dragY] = clampFloatPos(origin.left + dx, origin.top + dy, origin);
+                panelEl.style.transform = `translate3d(${dragX - origin.left}px,${dragY - origin.top}px,0)`;
+            },
             onEnd(wasMoved, e) {
                 if (!isDragging) return;
                 isDragging = false;
+                panelEl.style.transform = '';
                 panelEl.classList.remove('st-ctoc-dragging');
                 if (wasMoved && e?.type !== 'pointercancel') {
-                    prefs.x = pf(panelEl.style.left) - safeBounds.left;
-                    prefs.y = pf(panelEl.style.top) - safeBounds.top;
+                    setPosition(panelEl, dragX, dragY);
+                    prefs.x = dragX - safeBounds.left;
+                    prefs.y = dragY - safeBounds.top;
                     savePrefs();
                 }
                 syncViewport();
@@ -1556,10 +1577,17 @@
         }
     }
 
+    function clearFloatDragging() {
+        if (!isDragging) return;
+        isDragging = false;
+        panelEl.style.transform = '';
+        panelEl.classList.remove('st-ctoc-dragging');
+    }
+
     function setMode(nextMode) {
         if (!VALID_MODES.includes(nextMode) || prefs.mode === nextMode) return;
         captureFloatResize();
-        if (isDragging) { isDragging = false; panelEl?.classList.remove('st-ctoc-dragging'); }
+        clearFloatDragging();
         prefs.mode = nextMode;
         if (nextMode !== 'float') prefs.lastDockSide = nextMode;
         savePrefs();
@@ -1568,24 +1596,37 @@
 
     function setOpen(nextOpen) {
         if (!panelEl) return;
-        if (!nextOpen) { flushFloatResize(); stopWatchingDrawer(); }
+        if (!nextOpen) { flushFloatResize(); clearFloatDragging(); stopWatchingDrawer(); }
         isOpen = Boolean(nextOpen);
-        syncPanelVisibility();
 
         if (isOpen) {
+            clearTimeout(indexReleaseTimer);
+            indexReleaseTimer = null;
+            // 先写入主题变量再显面板，避免显示后触发整棵目录树样式失效重排
+            syncThemeStyles(true);
+            syncPanelVisibility();
             attachChatScrollListener();
-            refreshList(true, true);
+            if (prefs.entryPos === 'quickbar') syncQuickEntry();
+            if (prefs.entryPos === 'topbar') syncTopIconMetrics();
+            syncViewport();
+            refreshList(true, false);
             scrollTocToActive(false);
         } else {
+            syncPanelVisibility();
             detachChatScrollListener();
             if (prefs.entryPos === 'bookmark') syncViewport();
             commitSearch();
-            lastMatches = [];
             if (!searchQuery) {
-                for (const entry of currentEntries) {
-                    entry.fullPlainText = entry.fullPlainLower = null;
-                    if (!prefs.showTail) entry.tail = null;
-                }
+                clearTimeout(indexReleaseTimer);
+                indexReleaseTimer = setTimeout(() => {
+                    indexReleaseTimer = null;
+                    if (!isOpen && !disposed && !searchQuery) {
+                        for (const entry of currentEntries) {
+                            entry.fullPlainText = entry.fullPlainLower = null;
+                            if (!prefs.showTail) entry.tail = null;
+                        }
+                    }
+                }, 60000);
             }
         }
     }
@@ -1594,6 +1635,7 @@
 
     function resetPaginationState() {
         lastMatches = [];
+        lastMatchState = null;
         browsePage = filteredPage = renderedRangeStart = 0;
         browsePageInitialized = false;
         itemNodeCache = new Map();
@@ -1672,6 +1714,7 @@
             if (entry !== prev) { currentEntries[i] = entry; changed = true; }
             if (entry.headingLevel) chapters++;
         }
+        if (changed) lastMatchState = null;
         currentEntries.length = chat.length;
         cachedChapters = chapters;
         const detected = detectVisibleFloorId();
@@ -1679,8 +1722,19 @@
         else if (!currentEntries[activeMesId]) activeMesId = null;
         if (flashTarget && !flashTarget.isConnected) clearFlashHighlight();
         if (keywordSummaryTarget && !keywordSummaryTarget.isConnected) clearKeywordHighlight();
-        if (changed || ensureActivePage || !listEl.firstChild) renderList(ensureActivePage, false);
-        else updateActiveHighlight();
+        const cacheFresh = !changed && Boolean(listEl.firstChild) && lastMatches.length > 0 &&
+            itemNodeCacheQuery === searchQuery && itemNodeCacheTail === (!searchQuery && prefs.showTail) &&
+            itemNodeCacheReverse === prefs.reverseOrder;
+        if (cacheFresh) {
+            if (ensureActivePage && !isFilteredView() && lastMatches.length > PAGE_THRESHOLD && activeMesId !== null) {
+                ensurePageForMesId(activeMesId);
+            }
+            updateActiveHighlight();
+        } else if (changed || ensureActivePage || !listEl.firstChild || itemNodeCacheQuery !== searchQuery) {
+            renderList(ensureActivePage, false);
+        } else {
+            updateActiveHighlight();
+        }
     }
 
     function matchEntry(entry, queryLower, numericTarget) {
@@ -1695,9 +1749,18 @@
         if (!listEl || !statusEl) return;
         const numericTarget = numericQuery();
         if (isFilteredView()) {
-            const matched = [], rev = prefs.reverseOrder;
-            for (let i = rev ? currentEntries.length - 1 : 0; rev ? i >= 0 : i < currentEntries.length; i += rev ? -1 : 1) {
-                if (matchEntry(currentEntries[i], searchQuery, numericTarget)) matched.push(currentEntries[i]);
+            const matched = [], rev = prefs.reverseOrder, prev = lastMatchState;
+            const canRefine = Boolean(
+                prev && prev.rev === rev && (prev.role === 'all' || prev.role === prefs.roleFilter) &&
+                (!prev.headings || prefs.onlyHeadings) &&
+                prev.query && !/^\d+$/.test(prev.query) && numericTarget === null && searchQuery.includes(prev.query),
+            );
+            if (canRefine) {
+                for (const entry of lastMatches) if (matchEntry(entry, searchQuery, null)) matched.push(entry);
+            } else {
+                for (let i = rev ? currentEntries.length - 1 : 0; rev ? i >= 0 : i < currentEntries.length; i += rev ? -1 : 1) {
+                    if (matchEntry(currentEntries[i], searchQuery, numericTarget)) matched.push(currentEntries[i]);
+                }
             }
             lastMatches = matched;
         } else {
@@ -1707,6 +1770,7 @@
             const idx = findMatchIndexByMesId(numericTarget);
             if (idx > 0) lastMatches.unshift(lastMatches.splice(idx, 1)[0]);
         }
+        lastMatchState = { query: searchQuery, role: prefs.roleFilter, headings: prefs.onlyHeadings, rev: prefs.reverseOrder };
 
         if (!isFilteredView() && lastMatches.length > PAGE_THRESHOLD && (!browsePageInitialized || ensureActivePage)) {
             const totalPages = ceil(lastMatches.length / PAGE_SIZE);
@@ -1776,6 +1840,25 @@
         }
     }
 
+    function syncItemTail(item, entry, showTail) {
+        const detail = item.children[1];
+        if (!detail) return;
+        const tail = showTail ? getTailPreview(entry) : '';
+        const tailEl = item.children[2];
+        if (!tail && !tailEl) return;
+        togCls(detail, 'has-tail', Boolean(tail));
+        if (tail) {
+            if (tailEl) { if (tailEl.textContent !== tail) tailEl.textContent = tail; }
+            else item.append(el('div', 'st-ctoc-item-tail', tail));
+        } else {
+            tailEl.remove();
+        }
+        if (entry.quoteStartLine < 0) {
+            const nextText = tail ? omitRepeatedTail(entry.detail, tail) : entry.detail;
+            if (detail.textContent !== nextText) detail.textContent = nextText;
+        }
+    }
+
     function renderCurrentPage(scrollTop = false) {
         if (!listEl || !statusEl) return;
         const queryLower = searchQuery, total = currentEntries.length, shown = lastMatches.length;
@@ -1792,7 +1875,8 @@
 
         const numericTarget = numericQuery(), showTail = !queryLower && prefs.showTail;
         const orderChanged = itemNodeCacheReverse !== prefs.reverseOrder;
-        const prevCache = itemNodeCacheQuery === queryLower && itemNodeCacheTail === showTail ? itemNodeCache : null;
+        const tailChanged = !queryLower && itemNodeCacheTail !== showTail;
+        const prevCache = itemNodeCacheQuery === queryLower ? itemNodeCache : null;
         const nextCache = new Map();
         if (!shown) {
             listEl.replaceChildren(el('div', 'st-ctoc-empty',
@@ -1801,9 +1885,15 @@
         } else {
             let reused = false;
             for (let mIdx = startIdx; mIdx < endIdx; mIdx++) {
-                const entry = lastMatches[mIdx], item = prevCache?.get(entry);
-                if (item) reused = true;
-                nextCache.set(entry, item || buildListItem(entry, queryLower, numericTarget));
+                const entry = lastMatches[mIdx];
+                let item = prevCache?.get(entry);
+                if (item) {
+                    reused = true;
+                    if (tailChanged) syncItemTail(item, entry, showTail);
+                } else {
+                    item = buildListItem(entry, queryLower, numericTarget);
+                }
+                nextCache.set(entry, item);
             }
             syncListItems(nextCache, reused && !orderChanged);
         }
@@ -1933,11 +2023,12 @@
         return veilEl;
     }
 
-    async function hideJumpVeil(mySeq) {
+    async function hideJumpVeil(mySeq, fast = false) {
         if (!veilEl || veilEl.style.display === 'none' || mySeq !== jumpSeq) return;
-        veilEl.style.transition = 'opacity 260ms ease-out';
+        const ms = fast ? 170 : 260;
+        veilEl.style.transition = `opacity ${ms}ms ease-out`;
         veilEl.style.opacity = '0';
-        await waitMs(270);
+        await waitMs(ms + 10);
         if (!disposed && mySeq === jumpSeq && veilEl) { veilEl.style.display = 'none'; veilEl.style.transition = ''; }
     }
 
@@ -2230,29 +2321,30 @@
         const mySeq = jumpSeq;
         const reducedMotion = Boolean(hostWin.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
         const aborted = () => disposed || mySeq !== jumpSeq || (startChat && getContext()?.chat !== startChat);
+        const inDom = Boolean(qs(`#chat .mes[mesid="${mesid}"]`));
 
         try {
             if (!reducedMotion) {
-                const veil = ensureJumpVeil(chatEl);
+                const veil = ensureJumpVeil(chatEl), fadeIn = inDom ? 55 : 110;
                 veil.style.transition = '';
                 veil.style.opacity = '0';
                 veil.style.display = 'block';
                 void veil.offsetWidth;
-                veil.style.transition = 'opacity 110ms ease-out';
-                veil.style.opacity = '0.62';
-                await waitMs(115);
+                veil.style.transition = `opacity ${fadeIn}ms ease-out`;
+                veil.style.opacity = inDom ? '0.45' : '0.62';
+                await waitMs(fadeIn + 5);
             }
             if (aborted()) { cancelActiveJump(); return; }
 
             const target = await loadFloorIntoDOM(mesid, mySeq, startChat);
             if (aborted()) { cancelActiveJump(); return; }
             if (!target) {
-                await hideJumpVeil(mySeq);
+                await hideJumpVeil(mySeq, inDom);
                 if (!disposed && mySeq === jumpSeq) notifyInfo(`未能定位到第 #${mesid} 楼，可能尚未渲染或索引无效`);
                 return;
             }
             if (readComputed(target)?.display === 'none') {
-                await hideJumpVeil(mySeq);
+                await hideJumpVeil(mySeq, inDom);
                 if (!disposed && mySeq === jumpSeq) notifyInfo(`第 #${mesid} 楼当前被隐藏，无法滚动定位`);
                 return;
             }
@@ -2297,10 +2389,10 @@
             flashTimer = setTimeout(clearFlashHighlight, 1250);
             if (keywordMatch) showKeywordHighlight(keywordMatch, chatEl, reducedMotion);
 
-            await hideJumpVeil(mySeq);
+            await hideJumpVeil(mySeq, inDom);
         } catch (err) {
             console.warn('[ChapterTOC] 跳转楼层异常:', err);
-            await hideJumpVeil(mySeq);
+            await hideJumpVeil(mySeq, inDom);
         }
     }
 
@@ -2311,6 +2403,8 @@
         if (!es || !et || typeof es.on !== 'function') return false;
 
         const onChatChange = () => {
+            clearTimeout(indexReleaseTimer);
+            indexReleaseTimer = null;
             cancelActiveJump();
             suppressScrollSyncUntil = 0;
             activeMesId = null;
@@ -2368,7 +2462,7 @@
         suppressScrollSyncUntil = 0;
         cancelActiveJump();
         detachQuickBarObserver();
-        for (const t of [refreshTimer, searchTimer, mountRetryTimer, quickBarSyncTimer, resizeSaveTimer]) clearTimeout(t);
+        for (const t of [refreshTimer, searchTimer, mountRetryTimer, quickBarSyncTimer, resizeSaveTimer, indexReleaseTimer]) clearTimeout(t);
         if (resizeRaf !== null) { hostWin.cancelAnimationFrame(resizeRaf); resizeRaf = null; }
         clearFlashHighlight();
         clearKeywordHighlight();

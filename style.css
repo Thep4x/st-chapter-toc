@@ -31,7 +31,7 @@ body.st-ctoc-replace-right #right-nav-panel {
 }
 
 /* 共享按钮布局与重置（提高优先级防主题全局 button 规则污染） */
-#st-chapter-toc-bookmark.st-ctoc-bookmark,
+#st-chapter-toc-bookmark,
 #st-chapter-toc-qr-group #st-chapter-toc-qr-btn,
 #st-chapter-toc-panel :is(.st-ctoc-btn, .st-ctoc-filter-btn, .st-ctoc-footer-toggle) {
     display: inline-flex;
@@ -46,7 +46,7 @@ body.st-ctoc-replace-right #right-nav-panel {
 }
 
 /* 入口 2：可拖动并贴靠上下左右视口边缘的小型书签按钮 */
-#st-chapter-toc-bookmark.st-ctoc-bookmark {
+#st-chapter-toc-bookmark {
     position: fixed;
     z-index: var(--c-bm-z, 3025);
     padding: 0;
@@ -87,6 +87,7 @@ body.st-ctoc-replace-right #right-nav-panel {
     border-radius: 10px;
     opacity: 0.96;
     cursor: grabbing;
+    will-change: transform;
     transition: none;
     box-shadow: 0 6px 18px #00000057;
 }
@@ -122,7 +123,7 @@ body.st-ctoc-replace-right #right-nav-panel {
     background-color: #8080802e;
     background-color: color-mix(in srgb, currentColor 15%, transparent);
 }
-#st-chapter-toc-qr-group #st-chapter-toc-qr-btn.is-open {
+#st-chapter-toc-qr-btn.is-open {
     color: var(--SmartThemeQuoteColor, #e18a24) !important;
     border-color: var(--SmartThemeQuoteColor, #e18a24) !important;
 }
@@ -228,6 +229,7 @@ body.st-ctoc-replace-right #right-nav-panel {
     user-select: none;
     -webkit-user-select: none;
 }
+.st-ctoc-mode-float.st-ctoc-dragging { will-change: transform; }
 .st-ctoc-mode-float .st-ctoc-header { border-bottom: 1px solid var(--c-bd); cursor: grab; touch-action: none; }
 .st-ctoc-mode-float.st-ctoc-dragging .st-ctoc-header { cursor: grabbing; }
 .st-ctoc-title-wrap { gap: 4px; min-width: 0; flex: 1; }
@@ -257,7 +259,7 @@ body.st-ctoc-replace-right #right-nav-panel {
     width: clamp(24px, (100cqi - 64px) / 7, var(--c-ctrl));
     font-size: 0.94em;
 }
-#st-chapter-toc-panel .st-ctoc-btn.st-ctoc-dock { transition: none; }
+#st-chapter-toc-panel .st-ctoc-dock { transition: none; }
 .st-ctoc-dock.is-active > .fa-table-columns::before {
     content: "";
     display: block;
@@ -304,6 +306,7 @@ body.st-ctoc-replace-right #right-nav-panel {
     margin: 0 !important;
     border: 1px solid var(--c-bd);
     background-color: #8080801a;
+    background-image: none;
     color: var(--c-fg);
     outline: none;
 }
@@ -343,6 +346,9 @@ body.st-ctoc-replace-right #right-nav-panel {
     margin: 0;
     box-sizing: border-box;
     contain: layout style;
+    content-visibility: auto;
+    contain-intrinsic-size: 0 76px;
+    contain-intrinsic-size: auto 76px;
     font: inherit;
     text-transform: none;
     letter-spacing: normal;
@@ -521,11 +527,11 @@ body.st-ctoc-replace-right #right-nav-panel {
     #st-chapter-toc-panel .st-ctoc-filter-btn { font-size: 0.95em; }
     #st-chapter-toc-panel .st-ctoc-search { font-size: 16px !important; }
     @container (min-width: 240px) { #st-chapter-toc-panel .st-ctoc-actions .st-ctoc-btn:last-child { min-width: var(--c-ctrl); } }
-    #st-chapter-toc-bookmark:not(.is-open, .is-dragging)::after { content: ""; position: absolute; inset: 0; }
-    #st-chapter-toc-bookmark.edge-left:not(.is-open)::after { right: -12px; }
-    #st-chapter-toc-bookmark.edge-right:not(.is-open)::after { left: -12px; }
-    #st-chapter-toc-bookmark.edge-top:not(.is-open)::after { bottom: -14px; }
-    #st-chapter-toc-bookmark.edge-bottom:not(.is-open)::after { top: -14px; }
+    :where(#st-chapter-toc-bookmark:not(.is-open, .is-dragging))::after { content: ""; position: absolute; inset: 0; }
+    #st-chapter-toc-bookmark.edge-left::after { right: -12px; }
+    #st-chapter-toc-bookmark.edge-right::after { left: -12px; }
+    #st-chapter-toc-bookmark.edge-top::after { bottom: -14px; }
+    #st-chapter-toc-bookmark.edge-bottom::after { top: -14px; }
     .st-ctoc-footer { font-size: 0.86em; }
     #st-chapter-toc-qr-group #st-chapter-toc-qr-btn { min-height: 32px; }
     @container (max-width: 359px) { .st-ctoc-title-text { display: none; } }
@@ -562,7 +568,7 @@ body.st-ctoc-replace-right #right-nav-panel {
 
 /* 横屏软键盘紧凑布局 */
 #st-chapter-toc-panel.st-ctoc-compact { --c-ctrl: 32px; }
-#st-chapter-toc-panel.st-ctoc-compact :is(.st-ctoc-header, .st-ctoc-toolbar, .st-ctoc-pager, .st-ctoc-footer) { padding-block: 1px; }
+.st-ctoc-compact :is(.st-ctoc-header, .st-ctoc-toolbar, .st-ctoc-pager, .st-ctoc-footer) { padding-block: 1px; }
 .st-ctoc-compact .st-ctoc-list { min-height: 44px; padding-block: 1px; }
 .st-ctoc-compact .st-ctoc-status { display: none; }
 .st-ctoc-compact .st-ctoc-footer { justify-content: center; }
