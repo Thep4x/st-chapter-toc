@@ -135,7 +135,11 @@ if (fs.existsSync(esbuildPath)) {
     jsOut = transformSync(js, { loader: 'js', minify: true, charset: 'utf8', target: 'es2021' }).code.trim();
     cssOut = transformSync(css, {
       loader: 'css', minify: true, charset: 'utf8', target: ['safari15', 'chrome90', 'firefox90'],
-    }).code.trim();
+    }).code.trim()
+      // 去除自定义属性（保留空值空格开关）与 var/env 回退值中 esbuild 保留的多余空格
+      .replace(/(--[\w-]+):\s+(?=[^;\s}])/g, '$1:')
+      .replace(/((?:var|env)\([^,()]+),\s+/g, '$1,')
+      .replace(/,\s+(?=var\(|#|rgb|Highlight|currentColor|transparent|inherit|\d)/g, ',');
   } catch (err) {
     console.warn('esbuild 不可用，回退基础压缩：', err.message);
   }

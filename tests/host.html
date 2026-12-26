@@ -57,7 +57,7 @@
 </div>
 <script>
     const events = new EventTarget();
-    const names = ['CHAT_CHANGED', 'MESSAGE_EDITED', 'MESSAGE_RECEIVED', 'MESSAGE_DELETED', 'MORE_MESSAGES_LOADED'];
+    const names = ['CHAT_CHANGED', 'MESSAGE_EDITED', 'MESSAGE_RECEIVED', 'MESSAGE_DELETED', 'MORE_MESSAGES_LOADED', 'SETTINGS_UPDATED'];
     const context = {
         chat: [],
         event_types: Object.fromEntries(names.map(n => [n, n])),

@@ -350,22 +350,34 @@ async function compactControls(browser) {
     await page.waitForFunction(() => document.querySelector('aside').getBoundingClientRect().top === 64);
     await checkControls(page);
     assert.equal((await page.locator(panel).boundingBox()).width, 240);
-    // 底栏主题和竖排侧栏主题不应被当作顶部横栏压扁目录。
+    // 底栏主题应从底部避让而非压扁顶边，竖排侧栏主题保持全高且不遮挡侧栏。
     await page.tap('.fa-rectangle-list');
-    for (const style of [
-        'position:fixed;inset:auto 0 0;height:45px;width:100%',
-        'position:fixed;inset:0 auto 0 0;width:45px;height:100vh',
-    ]) {
-        await page.evaluate(async css => {
-            document.querySelector('#top-settings-holder').style.cssText = css;
-            visualViewport.dispatchEvent(new Event('resize'));
-            await new Promise(requestAnimationFrame);
-        }, style);
-        await page.waitForFunction(() => document.querySelector('aside').getBoundingClientRect().top === 0);
-        const full = await page.locator(panel).boundingBox();
-        assert.equal(full.y, 0);
-        assert.equal(full.height, 390);
-    }
+    await page.evaluate(async () => {
+        document.querySelector('#top-settings-holder').style.cssText = 'position:fixed;inset:auto 0 0;height:45px;width:100%';
+        visualViewport.dispatchEvent(new Event('resize'));
+        await new Promise(requestAnimationFrame);
+    });
+    await page.waitForFunction(() => {
+        const r = document.querySelector('aside').getBoundingClientRect();
+        return r.top === 0 && r.height === 345;
+    });
+    await checkControls(page);
+    await page.evaluate(async () => {
+        document.querySelector('#top-settings-holder').style.cssText = 'position:fixed;inset:0 auto 0 0;width:45px;height:100vh';
+        visualViewport.dispatchEvent(new Event('resize'));
+        await new Promise(requestAnimationFrame);
+    });
+    await page.waitForFunction(() => {
+        const r = document.querySelector('aside').getBoundingClientRect();
+        return r.top === 0 && r.height === 390;
+    });
+    await page.evaluate(async () => {
+        document.querySelector('aside').style.setProperty('--st-ctoc-safe-left', '0px');
+        visualViewport.dispatchEvent(new Event('resize'));
+        await new Promise(requestAnimationFrame);
+    });
+    await page.waitForFunction(() => document.querySelector('aside').getBoundingClientRect().left === 45);
+    await checkControls(page);
     console.log('横屏两列布局、无分页底栏居中、最窄浮窗和自定义/底栏/竖栏通过');
     await finish();
 }
@@ -559,7 +571,7 @@ async function contentAndSearch(browser, embedded) {
         context.chat[4].mes = '~~~\n<think>\n~~~\n# 围栏之后';
         context.chat[5].mes = '<!--排除词';
         context.chat[6].mes = '前文<style>排除词';
-        context.chat[7].mes = '<thinking>排除词</thinking><thought>排除词</thought>保留词';
+        context.chat[7].mes = '<thinking>排除词</thinking><thought>排除词</thought><think/>保留词';
         context.chat[8].mes = '<think>\n~~~\n</think>\n~~~\n# 排除词\n</think>\n## 围栏外标题';
         context.chat[9].mes = '<think>\n```html\n<think>\n```\n</think>\n## 正常标题';
         context.chat[10].mes = '## 正文标题\n开头段落\n末段文字\n```\n状态栏\n```';
@@ -1056,6 +1068,214 @@ async function sortOrder(browser, embedded) {
     await finish();
 }
 
+async function themeOverlays(browser, embedded) {
+    // 1. Word 文档类主题（通栏高顶栏遮罩 + 底部固定状态栏 + 自定义 #sheld 宽度 + 透明气泡 + 带文字顶栏图标 + 全局控件污染）
+    {
+        const { page, finish } = await openFixture(browser, 1440, 900, embedded);
+        await page.emulateMedia({ reducedMotion: 'reduce' });
+        await page.addStyleTag({ content: `
+            :root { --SmartThemeBodyColor: #1a1a1a; --SmartThemeEmColor: #595959; --SmartThemeQuoteColor: #2f5496; --SmartThemeBorderColor: #d6d6d6; }
+            #top-bar { position: fixed !important; top: 0; left: 0; right: 0; width: 100% !important; height: 128px !important; background: #e8e8e8 !important; z-index: 3005 !important; pointer-events: auto !important; }
+            #top-settings-holder { position: fixed; top: 0; left: 0; right: 0; height: 30px !important; z-index: 3006; align-items: center; }
+            #top-settings-holder .drawer-icon { display: inline-flex !important; align-items: center; gap: 5px; width: auto !important; height: auto !important; font-size: 13px !important; color: #5c5c5c !important; }
+            #top-settings-holder #rightNavDrawerIcon::after { content: "角色"; font-size: 12px; }
+            #sheld { position: relative; top: 128px; width: 760px !important; height: calc(100dvh - 153px); }
+            #chat { background: #ffffff !important; height: 100%; }
+            #chat .mes { background: transparent !important; }
+            #chat .mes[is_user="true"] { background: #f2f6fd !important; }
+            .drawer-content { background: #f3f3f3 !important; color: #262626 !important; border: 1px solid #c4c4c4 !important; }
+            body::after { content: "第 1 页"; position: fixed; left: 0; right: 0; bottom: 0; height: 25px; box-sizing: border-box; background: #f5f5f5; border-top: 1px solid #cfcfcf; z-index: 3005; }
+            body button { min-height: 44px; padding: 12px 16px; border-radius: 20px; }
+            body select { height: 48px; padding: 12px; }
+            body input[type="search"] { height: 48px; padding: 12px; }
+        ` });
+        await page.evaluate(() => {
+            document.getElementById('rightNavDrawerIcon').classList.add('closedIcon');
+            window.dispatchEvent(new Event('resize'));
+        });
+        await page.click(icon);
+        await page.waitForFunction(() => document.querySelector('aside').getBoundingClientRect().top === 128);
+        const box = await page.locator(panel).boundingBox();
+        const sheldBox = await page.locator('#sheld').boundingBox();
+        assert.equal(box.y, 128, '桌面停靠应完整避让 128px 通栏顶栏');
+        assert.equal(Math.round(box.y + box.height), 875, '桌面停靠应避让 25px body::after 底栏');
+        assert.ok(Math.abs(box.x - (sheldBox.x + sheldBox.width)) < 1, '桌面停靠应贴合主题实际 #sheld 宽度');
+        await checkControls(page);
+
+        const clickable = await page.evaluate(() => {
+            const closeBtn = document.querySelector('#st-chapter-toc-panel .fa-xmark').closest('button');
+            const r = closeBtn.getBoundingClientRect();
+            const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            const iconRect = document.getElementById('st-chapter-toc-icon').getBoundingClientRect();
+            const searchH = document.querySelector('.st-ctoc-search').getBoundingClientRect().height;
+            const botBg = getComputedStyle(document.querySelector('.st-ctoc-item.is-assistant')).backgroundColor;
+            return { hitClose: closeBtn.contains(hit), iconWidth: iconRect.width, iconHeight: iconRect.height, iconTop: iconRect.top, searchH, botBg };
+        });
+        assert.equal(clickable.hitClose, true, '关闭按钮不应被顶栏遮罩挡住');
+        assert.ok(clickable.iconWidth < 36 && clickable.iconHeight <= 30 && clickable.iconTop >= 0, `顶栏纯图标应适配矮标题栏且不被 ::after 文字撑宽: ${JSON.stringify(clickable)}`);
+        assert.equal(clickable.searchH, 28, '搜索框高度不应被全局 input 规则撑坏');
+        assert.equal(clickable.botBg, 'rgb(255, 255, 255)', '透明 .mes 气泡应回退 #chat 白底');
+
+        await page.click('.fa-up-down-left-right');
+        const flt = await page.locator(panel).boundingBox();
+        assert.ok(flt.y >= 128 && flt.y + flt.height <= 875, `浮窗应落在通栏与底栏之间: ${JSON.stringify(flt)}`);
+        assert.ok(await page.locator(panel).evaluate(el => Number(getComputedStyle(el).zIndex) > 3006));
+
+        await page.click('.fa-bookmark');
+        await page.click('.fa-xmark');
+        assert.ok(await page.locator(bookmark).evaluate(el => Number(getComputedStyle(el).zIndex) > 3006));
+
+        // 切回顶栏并动态改变顶栏高度（如折叠功能区），目录顶边实时跟随
+        await page.click(bookmark);
+        await page.click('.fa-window-maximize');
+        await page.click('.fa-table-columns');
+        await page.evaluate(() => { document.getElementById('top-bar').style.setProperty('height', '58px', 'important'); });
+        await page.waitForFunction(() => document.querySelector('aside').getBoundingClientRect().top === 58);
+
+        // 切到窄屏（#top-bar 73px > #top-settings-holder 46px，底栏 22px）
+        await page.evaluate(() => { document.getElementById('top-bar').style.removeProperty('height'); });
+        await page.addStyleTag({ content: `
+            @media (max-width: 1000px) {
+                #top-bar { height: 73px !important; }
+                #top-settings-holder { height: 46px !important; }
+                body::after { height: 22px; }
+            }
+        ` });
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.waitForFunction(() => document.querySelector('aside').getBoundingClientRect().top === 73);
+        const mob = await page.locator(panel).boundingBox();
+        assert.equal(mob.y, 73);
+        assert.equal(Math.round(mob.y + mob.height), 822);
+        await checkControls(page);
+
+        // 移动端点击顶栏其他原生抽屉（非左右栏）时收起全宽目录
+        await page.evaluate(() => {
+            const holder = document.getElementById('top-settings-holder');
+            const d = document.createElement('div');
+            d.className = 'drawer';
+            d.id = 'ai-config-button';
+            d.innerHTML = '<div class="drawer-toggle"><div class="drawer-icon">AI</div></div><div class="drawer-content"></div>';
+            holder.appendChild(d);
+        });
+        await page.click('#ai-config-button .drawer-icon');
+        assert.equal(await page.locator(panel).isVisible(), false, '移动端点击其他顶栏抽屉应自动收起目录');
+        await finish();
+    }
+
+    // 2. 其他形态遮罩：body::before 顶部遮罩、#top-bar::after 垂挂遮罩、自定义固定栏、超高装饰遮罩、浮顶栏跳转与浅色对比度保护
+    {
+        const { page, finish } = await openFixture(browser, 1440, 900, embedded);
+        await page.emulateMedia({ reducedMotion: 'reduce' });
+        await page.addStyleTag({ content: `
+            :root { --SmartThemeBodyColor: #f0f0f0; --SmartThemeEmColor: #ededed; --SmartThemeBorderColor: #f2f2f2; }
+            .drawer-content { background: #ffffff !important; color: #222222 !important; border: none !important; }
+            body::before { content: ""; position: fixed; top: 0; left: 0; right: 0; height: 92px; background: linear-gradient(#000, transparent); z-index: 9999; pointer-events: none; }
+            #top-bar { position: fixed; top: 0; left: 0; right: 0; height: 45px; background: transparent; pointer-events: none; z-index: 3000; }
+            #top-settings-holder { position: fixed; top: 0; left: 0; right: 0; z-index: 3001; }
+            #top-bar::after { content: ""; position: absolute; top: 45px; left: 0; right: 0; height: 55px; background: rgba(30,30,40,0.85); z-index: 4000; }
+            #chat { position: fixed; top: 0; left: 320px; right: 320px; height: 900px; overflow: auto; }
+        ` });
+        await page.evaluate(() => {
+            const hud = document.createElement('div');
+            hud.id = 'custom-theme-hud';
+            hud.style.cssText = 'position:fixed;bottom:0;left:0;right:0;height:36px;background:#222;z-index:4500;';
+            document.body.appendChild(hud);
+        });
+        await page.click(icon);
+        await page.waitForFunction(() => document.querySelector('aside').getBoundingClientRect().top === 100);
+        const box = await page.locator(panel).boundingBox();
+        assert.equal(box.y, 100, '应同时识别 #top-bar::after 垂挂遮罩(45+55=100)与 body::before(92)');
+        assert.equal(Math.round(box.y + box.height), 864, '应避让自定义固定底栏(36px)');
+
+        const contrastVars = await page.locator(panel).evaluate(el => ({
+            muted: el.style.getPropertyValue('--c-muted'),
+            bd: el.style.getPropertyValue('--c-bd'),
+        }));
+        assert.match(contrastVars.muted, /^rgba\(/, '未同步 --SmartThemeEmColor 的浅色美化应以兼容 rgba 自动修复次要字色对比度');
+        assert.match(contrastVars.bd, /^rgba\(/, '未同步 --SmartThemeBorderColor 的浅色美化应以兼容 rgba 自动修复边框对比度');
+
+        await page.click('.st-ctoc-item[data-mesid="10"]');
+        const mesTop = await page.evaluate(() => Math.round(document.querySelector('#chat .mes[mesid="10"]').getBoundingClientRect().top));
+        assert.ok(mesTop >= 100, `浮顶栏下跳转楼层应避开 100px 顶栏遮罩，实际 ${mesTop}`);
+
+        await page.addStyleTag({ content: `
+            #top-bar::after { display: none !important; }
+            body::before { height: 380px !important; z-index: 4200 !important; }
+        ` });
+        await page.evaluate(() => { window.dispatchEvent(new Event('resize')); });
+        await page.waitForFunction(() => document.querySelector('aside').getBoundingClientRect().top === 0);
+        const z = await page.locator(panel).evaluate(el => Number(getComputedStyle(el).zIndex));
+        assert.ok(z > 4200, `超高非交互装饰遮罩下应抬升目录层级，实际 ${z}`);
+        await finish();
+    }
+
+    // 3. 审核补强回归：#top-bar-extra 不被误跳过且支持多层叠放跳转、关闭态 fixed 侧栏不留空洞、全屏暗角/低层弹窗不破坏层级、书签收起态跟随主题切换
+    {
+        const { page, finish } = await openFixture(browser, 1440, 900, embedded);
+        await page.emulateMedia({ reducedMotion: 'reduce' });
+        await page.addStyleTag({ content: `
+            #right-nav-panel { display: none; position: fixed; top: var(--topBarBlockSize); right: 0; width: 300px; height: calc(100dvh - 45px); }
+            #right-nav-panel.openDrawer { display: block; }
+            body::before { content: ""; position: fixed; inset: 0; background: radial-gradient(transparent 50%, rgba(0,0,0,0.4)); pointer-events: none; z-index: 9999; }
+            #character_popup { position: fixed; inset: 100px; z-index: 3500; background: #fff; }
+            #options { position: fixed; top: 10px; left: 10px; width: 80px; height: 80px; z-index: 500; background: #fff; }
+        ` });
+        await page.evaluate(() => {
+            document.getElementById('right-nav-panel').classList.remove('openDrawer');
+            const pop = document.createElement('div');
+            pop.id = 'character_popup';
+            const opt = document.createElement('div');
+            opt.id = 'options';
+            document.body.append(pop, opt);
+        });
+        await page.click(icon);
+        const baseState = await page.locator(panel).evaluate(el => ({
+            top: el.getBoundingClientRect().top,
+            z: Number(getComputedStyle(el).zIndex),
+        }));
+        assert.equal(baseState.top, 0, '关闭态 fixed top:45px 原生侧栏且无通栏顶栏时，桌面停靠不应留空洞');
+        assert.ok(baseState.z >= 3002 && baseState.z < 3500, `层级应高于基础层(不被低层 #options 拉低)且低于 #character_popup(3500)，实际 ${baseState.z}`);
+
+        // #top-bar-extra（紧贴 45px 顶栏下方叠放）与 #chat-hud 前缀相似但非排除 ID，应正常避让且楼层跳转避开双层顶栏
+        await page.addStyleTag({ content: `
+            #top-bar { position: fixed; top: 0; left: 0; right: 0; height: 45px; background: #222; z-index: 3005; }
+            #top-settings-holder { position: fixed; top: 0; left: 0; right: 0; height: 45px; z-index: 3006; }
+            #chat { position: fixed; top: 0; left: 320px; right: 320px; height: 900px; overflow: auto; }
+        ` });
+        await page.evaluate(() => {
+            document.getElementById('character_popup')?.remove();
+            document.getElementById('options')?.remove();
+            const extra = document.createElement('div');
+            extra.id = 'top-bar-extra';
+            extra.style.cssText = 'position:fixed;top:45px;left:0;right:0;height:55px;background:#222;z-index:3005;';
+            const hud = document.createElement('div');
+            hud.id = 'chat-hud';
+            hud.style.cssText = 'position:fixed;bottom:0;left:0;right:0;height:30px;background:#222;z-index:3005;';
+            document.body.append(extra, hud);
+            window.dispatchEvent(new Event('resize'));
+        });
+        await page.waitForFunction(() => document.querySelector('aside').getBoundingClientRect().top === 100);
+        const extraBox = await page.locator(panel).boundingBox();
+        assert.equal(Math.round(extraBox.y + extraBox.height), 870, '#chat-hud 固定底栏应被正确避让');
+        await page.click('.st-ctoc-item[data-mesid="10"]');
+        const stackedJumpTop = await page.evaluate(() => Math.round(document.querySelector('#chat .mes[mesid="10"]').getBoundingClientRect().top));
+        assert.ok(stackedJumpTop >= 100, `双层固定顶栏下跳转楼层应避开 100px 遮罩，实际 ${stackedJumpTop}`);
+
+        // 书签模式在目录关闭态下触发 SETTINGS_UPDATED 时应同步新主题底色
+        await page.click('.fa-bookmark');
+        await page.click('.fa-xmark');
+        await page.addStyleTag({ content: `.drawer-content { background: rgb(245, 240, 230) !important; color: rgb(20, 20, 20) !important; }` });
+        await page.evaluate(async () => {
+            emit('SETTINGS_UPDATED');
+            await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        });
+        assert.equal(await page.locator(bookmark).evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(245, 240, 230)');
+        await finish();
+    }
+
+    console.log(embedded ? 'JSON' : '原生', '多形态主题固定遮罩、底栏、样式隔离与对比度适配通过');
+}
+
 async function runGroup(checks) {
     const browser = process.argv.includes('--webkit')
         ? await webkit.launch({ headless: true })
@@ -1098,6 +1318,7 @@ async function runGroup(checks) {
         await sortOrder(browser, true);
         await keywordJump(browser, false);
         await keywordJump(browser, true);
+        for (const embedded of [false, true]) await themeOverlays(browser, embedded);
         for (const embedded of [false, true]) await entriesAndLifecycle(browser, embedded);
         await navigation(browser);
     });
